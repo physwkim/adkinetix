@@ -96,6 +96,16 @@ impl ADKinetix {
             base.set_int32_param(params.num_images_counter, 0, 0)?;
             base.set_int32_param(kx.stop_acq_on_timeout, 0, 0)?;
             base.set_int32_param(kx.wait_for_frame_timeout, 0, DEFAULT_WAIT_FOR_FRAME_MS)?;
+            // Default millisecond exposure resolution (matches the template's
+            // PINI default and the crate's prior fixed-ms behaviour). The
+            // camera's PARAM_EXP_RES is owned by `acq_setup`, which applies this
+            // selection together with the exposure value, so no camera write is
+            // needed here.
+            base.set_int32_param(
+                kx.min_exp_res,
+                0,
+                crate::types::MinExpRes::Milliseconds as i32,
+            )?;
             base.set_int32_param(kx.mode_valid, 0, 0)?;
             base.set_int32_param(kx.expose_out_mode, 0, 0)?;
 

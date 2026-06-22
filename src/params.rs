@@ -9,7 +9,7 @@ use asyn_rs::port_handle::PortHandle;
 use ad_core_rs::driver::ImageMode;
 use ad_core_rs::params::ADBaseParams;
 
-use crate::types::{Region, TriggerMode};
+use crate::types::{MinExpRes, Region, TriggerMode};
 
 /// Indices of the Kinetix-specific parameters (mirrors the `createParam`
 /// block in the C++ `ADKinetix` constructor).
@@ -20,6 +20,7 @@ pub struct KinetixParams {
     pub comm_interface: usize,
     pub stop_acq_on_timeout: usize,
     pub wait_for_frame_timeout: usize,
+    pub min_exp_res: usize,
 
     pub readout_mode: usize,
     pub apply_readout_mode: usize,
@@ -58,6 +59,7 @@ impl KinetixParams {
             stop_acq_on_timeout: base.create_param("KINETIX_STOP_ACQ_ON_TO", ParamType::Int32)?,
             wait_for_frame_timeout: base
                 .create_param("KINETIX_WAIT_FOR_FRAME_TO", ParamType::Int32)?,
+            min_exp_res: base.create_param("KINETIX_MIN_EXP_RES", ParamType::Int32)?,
 
             readout_mode: base.create_param("KINETIX_READOUT_MODE", ParamType::Octet)?,
             apply_readout_mode: base.create_param("KINETIX_APPLY_MODE", ParamType::Int32)?,
@@ -141,7 +143,7 @@ pub struct KinetixAcqConfig {
     pub num_images: i32,
     pub trigger: TriggerMode,
     pub expose_out_mode: i32,
-    pub exposure_ms: u32,
+    pub min_exp_res: MinExpRes,
     pub acquire_time: f64,
     pub acquire_period: f64,
     pub region: Region,
@@ -184,7 +186,11 @@ impl KinetixAcqConfig {
             num_images: handle.read_int32(ad.num_images, 0).await?,
             trigger: TriggerMode::from_i32(handle.read_int32(ad.trigger_mode, 0).await?),
             expose_out_mode: handle.read_int32(kx.expose_out_mode, 0).await.unwrap_or(0),
-            exposure_ms: (acquire_time * 1000.0).max(0.0) as u32,
+            // Default ms (1) — matches the template's PINI default and the
+            // crate's prior fixed-millisecond exposure behaviour.
+            min_exp_res: MinExpRes::from_i32(
+                handle.read_int32(kx.min_exp_res, 0).await.unwrap_or(1),
+            ),
             acquire_time,
             acquire_period,
             region,
@@ -219,6 +225,7 @@ mod tests {
         let mut base = PortDriverBase::new("test", 1, PortFlags::default());
         let kx = KinetixParams::create(&mut base).unwrap();
         assert!(base.find_param("KINETIX_TEMP").is_some());
+        assert!(base.find_param("KINETIX_MIN_EXP_RES").is_some());
         assert!(base.find_param("KINETIX_READOUT_MODE").is_some());
         assert!(base.find_param("DESP_BRT_LOW_ENABLE").is_some());
         assert!(base.find_param("FRM_AVG_CNT").is_some());

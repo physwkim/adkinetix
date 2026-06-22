@@ -205,7 +205,7 @@ impl CameraBackend for SimCamera {
         let mut s = self.state.lock();
         s.armed = Some(ArmedAcq {
             geom,
-            exposure: Duration::from_millis(cfg.exposure_ms as u64),
+            exposure: cfg.min_exp_res.duration_for_units(cfg.exposure_units),
             image_mode: cfg.image_mode,
         });
         Ok(geom)
@@ -397,7 +397,7 @@ fn default_pp_features() -> Vec<PpFeature> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{Region, TriggerMode};
+    use crate::types::{MinExpRes, Region, TriggerMode};
 
     fn cfg(width: u16, height: u16, exposure_ms: u32, mode: ImageMode) -> AcqConfig {
         AcqConfig {
@@ -410,7 +410,10 @@ mod tests {
                 p2: height - 1,
                 pbin: 1,
             },
-            exposure_ms,
+            // Millisecond resolution: `exposure_units` is the value in ms, so
+            // the recovered duration is `from_millis(exposure_ms)` as before.
+            exposure_units: exposure_ms,
+            min_exp_res: MinExpRes::Milliseconds,
             trigger: TriggerMode::Internal,
             expose_out_mode: 0,
             circ_buffer_frames: 16,

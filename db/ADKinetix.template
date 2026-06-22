@@ -180,6 +180,24 @@ record(ao, "$(P)$(R)WaitForFrameTO") {
     field(VAL,  "5000")
 }
 
+record(mbbo, "$(P)$(R)MinExpRes") {
+    field(PINI, "YES")
+    field(DTYP, "asynInt32")
+    field(OUT,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))KINETIX_MIN_EXP_RES")
+    field(ZRST, "s")    field(ZRVL, "0")
+    field(ONST, "ms")   field(ONVL, "1")
+    field(TWST, "us")   field(TWVL, "2")
+    field(VAL,  "1")    # default: milliseconds
+}
+record(mbbi, "$(P)$(R)MinExpRes_RBV") {
+    field(DTYP, "asynInt32")
+    field(INP,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))KINETIX_MIN_EXP_RES")
+    field(SCAN, "I/O Intr")
+    field(ZRST, "s")    field(ZRVL, "0")
+    field(ONST, "ms")   field(ONVL, "1")
+    field(TWST, "us")   field(TWVL, "2")
+}
+
 #--------------------- Post-processing: despeckle bright -------------#
 
 record(bo, "$(P)$(R)DespeckleBrightLowEnable") {

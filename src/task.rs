@@ -174,7 +174,11 @@ async fn run_one_acquisition(ctx: &mut AcquisitionContext) {
     let acq_cfg = AcqConfig {
         image_mode: config.image_mode,
         region: config.region,
-        exposure_ms: config.exposure_ms,
+        // Convert the acquire time (seconds) into the selected resolution's
+        // unit; the backend sets PARAM_EXP_RES to match (C++
+        // `exposureTime * pow(1000, minExpRes)`).
+        exposure_units: config.min_exp_res.exposure_units(config.acquire_time),
+        min_exp_res: config.min_exp_res,
         trigger: config.trigger,
         expose_out_mode: config.expose_out_mode,
         circ_buffer_frames: CIRC_BUFF_FRAMES,

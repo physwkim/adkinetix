@@ -33,8 +33,8 @@ use ad_core_rs::ndarray::{NDDataBuffer, NDDataType};
 
 use super::{AcqConfig, BackendError, BackendResult, CameraBackend, FrameGeom, FrameOutcome};
 use crate::types::{
-    CameraInfo, CommInterface, ImageFormat, ModeInfo, ModeSelection, PpFeature, PpParameter,
-    SpdtabGain, SpdtabPort, SpdtabSpeed, compute_mode_info,
+    CameraInfo, CommInterface, ImageFormat, MinExpRes, ModeInfo, ModeSelection, PpFeature,
+    PpParameter, SpdtabGain, SpdtabPort, SpdtabSpeed, compute_mode_info,
 };
 
 use ad_core_rs::driver::ImageMode;
@@ -74,6 +74,7 @@ mod ffi {
     // CLASS macros.
     const CLASS0: u32 = 0;
     const CLASS2: u32 = 2;
+    const CLASS3: u32 = 3;
     // TYPE macros.
     const TYPE_INT16: u32 = 1;
     const TYPE_UNS16: u32 = 6;
@@ -96,6 +97,9 @@ mod ffi {
     pub const PARAM_GAIN_NAME: Uns32 = param_id(CLASS2, TYPE_CHAR_PTR, 514);
     pub const PARAM_READOUT_PORT: Uns32 = param_id(CLASS2, TYPE_ENUM, 247);
     pub const PARAM_PIX_TIME: Uns32 = param_id(CLASS2, TYPE_UNS16, 516);
+
+    // Exposure resolution selector (pvcam.h: (CLASS3<<16)+(TYPE_ENUM<<24)+2).
+    pub const PARAM_EXP_RES: Uns32 = param_id(CLASS3, TYPE_ENUM, 2);
 
     // Post-processing tree.
     pub const PARAM_PP_INDEX: Uns32 = param_id(CLASS2, TYPE_INT16, 543);
@@ -128,6 +132,12 @@ mod ffi {
     pub const EXT_TRIG_EDGE_RISING: Int16 = 9 << 8; // (7 + 2) << 8 = 2304
     pub const EXT_TRIG_LEVEL: Int16 = 10 << 8; // (7 + 3) << 8 = 2560
     pub const EXPOSE_OUT_FIRST_ROW: Int16 = 0;
+
+    // Exposure-resolution enum values (pvcam.h PL_EXP_RES_MODES; NOT the same
+    // ordering as the EPICS MinExpRes menu — `acq_setup` remaps).
+    pub const EXP_RES_ONE_MILLISEC: Int32 = 0;
+    pub const EXP_RES_ONE_MICROSEC: Int32 = 1;
+    pub const EXP_RES_ONE_SEC: Int32 = 2;
 
     // Image formats.
     pub const PL_IMAGE_FORMAT_MONO16: Int32 = 0;
@@ -669,6 +679,19 @@ impl CameraBackend for PvcamCamera {
         };
         let exp_mode = trig | expose_out;
 
+        // Match the camera's exposure resolution to the request, then hand it
+        // the exposure value in that unit (C++ setMinExpRes + the
+        // `exposureTime * pow(1000, minExpRes)` arg). The two MUST agree, so a
+        // single owner (this call) applies both: PARAM_EXP_RES first, then the
+        // exposure value below. The EPICS menu order is not the PVCAM enum
+        // order, so remap explicitly.
+        let exp_res = match cfg.min_exp_res {
+            MinExpRes::Seconds => EXP_RES_ONE_SEC,
+            MinExpRes::Milliseconds => EXP_RES_ONE_MILLISEC,
+            MinExpRes::Microseconds => EXP_RES_ONE_MICROSEC,
+        };
+        self.set_param_scalar(PARAM_EXP_RES, exp_res)?;
+
         let data_type = {
             // Image format chosen by the last select_mode.
             let fmt: Int32 = self
@@ -692,7 +715,7 @@ impl CameraBackend for PvcamCamera {
                     1,
                     &rgn,
                     exp_mode,
-                    cfg.exposure_ms,
+                    cfg.exposure_units,
                     &mut frame_bytes,
                     CIRC_OVERWRITE,
                 )
@@ -708,7 +731,7 @@ impl CameraBackend for PvcamCamera {
                     1,
                     &rgn,
                     exp_mode,
-                    cfg.exposure_ms,
+                    cfg.exposure_units,
                     &mut frame_bytes,
                 )
             };

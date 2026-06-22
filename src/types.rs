@@ -5,6 +5,8 @@
 //! PVCAM headers. The FFI backend translates between these and the raw PVCAM
 //! constants; the simulation backend uses them directly.
 
+use std::time::Duration;
+
 use ad_core_rs::ndarray::NDDataType;
 
 /// EPICS-facing trigger mode (`KINETIX_TRIGGER_MODE` in `ADKinetix.h`).
@@ -23,6 +25,58 @@ impl TriggerMode {
             2 => Self::Gate,
             _ => Self::Internal,
         }
+    }
+}
+
+/// Minimum exposure-time resolution (`KINETIX_MIN_EXP_RES`, NEW upstream's
+/// `setMinExpRes`). Selects the unit the exposure time is handed to PVCAM in.
+///
+/// The exposure value passed to `pl_exp_setup_*` is the acquire time in seconds
+/// times [`units_per_second`](Self::units_per_second) truncated to an integer
+/// (C++ `(uns32)(exposureTime * pow(1000, minExpRes))`); the FFI backend also
+/// sets the camera's `PARAM_EXP_RES` to the matching resolution so the value is
+/// read in the right unit.
+///
+/// The discriminants are the EPICS menu values (S=0, MS=1, US=2). They do
+/// **not** equal the PVCAM `EXP_RES_*` constants
+/// (`MILLISEC=0`, `MICROSEC=1`, `SEC=2`) — `pvcam.rs` remaps them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i32)]
+pub enum MinExpRes {
+    Seconds = 0,
+    Milliseconds = 1,
+    Microseconds = 2,
+}
+
+impl MinExpRes {
+    pub fn from_i32(v: i32) -> Self {
+        match v {
+            0 => Self::Seconds,
+            2 => Self::Microseconds,
+            _ => Self::Milliseconds,
+        }
+    }
+
+    /// Number of resolution units in one second (C++ `pow(1000, minExpRes)`).
+    pub fn units_per_second(self) -> u32 {
+        match self {
+            Self::Seconds => 1,
+            Self::Milliseconds => 1_000,
+            Self::Microseconds => 1_000_000,
+        }
+    }
+
+    /// Exposure time in seconds as an integer count of this unit — exactly the
+    /// `pl_exp_setup_*` exposure argument
+    /// (C++ `(uns32)(exposureTime * pow(1000, minExpRes))`).
+    pub fn exposure_units(self, seconds: f64) -> u32 {
+        (seconds.max(0.0) * self.units_per_second() as f64) as u32
+    }
+
+    /// Recover a real exposure [`Duration`] from a unit count — used by the
+    /// simulation backend, which waits in wall-clock time.
+    pub fn duration_for_units(self, units: u32) -> Duration {
+        Duration::from_secs_f64(units as f64 / self.units_per_second() as f64)
     }
 }
 
@@ -230,5 +284,59 @@ pub fn compute_mode_info(table: &[SpdtabPort], sel: ModeSelection) -> ModeInfo {
             speed_desc: "Invalid".into(),
             gain_desc: "Invalid".into(),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MinExpRes;
+
+    #[test]
+    fn min_exp_res_from_i32_maps_menu_values() {
+        assert_eq!(MinExpRes::from_i32(0), MinExpRes::Seconds);
+        assert_eq!(MinExpRes::from_i32(1), MinExpRes::Milliseconds);
+        assert_eq!(MinExpRes::from_i32(2), MinExpRes::Microseconds);
+        // Out-of-range collapses to the default (ms), never panics.
+        assert_eq!(MinExpRes::from_i32(7), MinExpRes::Milliseconds);
+        assert_eq!(MinExpRes::from_i32(-1), MinExpRes::Milliseconds);
+    }
+
+    #[test]
+    fn exposure_units_scales_seconds_per_resolution() {
+        // 2.5 s expressed in each unit (C++ exposureTime * pow(1000, n)).
+        assert_eq!(MinExpRes::Seconds.exposure_units(2.5), 2); // truncates 2.5 -> 2 s
+        assert_eq!(MinExpRes::Milliseconds.exposure_units(2.5), 2_500);
+        assert_eq!(MinExpRes::Microseconds.exposure_units(2.5), 2_500_000);
+    }
+
+    #[test]
+    fn exposure_units_boundary_sub_unit_truncates_to_zero() {
+        // A 1 ms request at second resolution truncates to 0 (matches the C++
+        // (uns32) cast); at us resolution it is exact.
+        assert_eq!(MinExpRes::Seconds.exposure_units(0.001), 0);
+        assert_eq!(MinExpRes::Microseconds.exposure_units(0.001), 1_000);
+        // Negative/zero exposure never underflows.
+        assert_eq!(MinExpRes::Milliseconds.exposure_units(-1.0), 0);
+        assert_eq!(MinExpRes::Milliseconds.exposure_units(0.0), 0);
+    }
+
+    #[test]
+    fn duration_for_units_inverts_exposure_units() {
+        // The simulation backend recovers the real wall-clock exposure.
+        let secs = 0.25;
+        for res in [
+            MinExpRes::Seconds,
+            MinExpRes::Milliseconds,
+            MinExpRes::Microseconds,
+        ] {
+            let units = res.exposure_units(secs);
+            let back = res.duration_for_units(units).as_secs_f64();
+            // Within one unit of truncation error.
+            let tol = 1.0 / res.units_per_second() as f64;
+            assert!(
+                (back - secs).abs() <= tol,
+                "{res:?}: {back} vs {secs} (tol {tol})"
+            );
+        }
     }
 }

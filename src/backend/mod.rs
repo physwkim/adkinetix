@@ -17,7 +17,7 @@ use ad_core_rs::driver::ImageMode;
 use ad_core_rs::ndarray::{NDDataBuffer, NDDataType};
 
 use crate::types::{
-    CameraInfo, ModeInfo, ModeSelection, PpFeature, Region, SpdtabPort, TriggerMode,
+    CameraInfo, MinExpRes, ModeInfo, ModeSelection, PpFeature, Region, SpdtabPort, TriggerMode,
 };
 
 pub mod sim;
@@ -68,8 +68,15 @@ pub type BackendResult<T> = Result<T, BackendError>;
 pub struct AcqConfig {
     pub image_mode: ImageMode,
     pub region: Region,
-    /// Exposure time in milliseconds (PVCAM `pl_exp_setup_*` resolution).
-    pub exposure_ms: u32,
+    /// Exposure value in the unit selected by `min_exp_res` — the acquire time
+    /// in seconds times `min_exp_res.units_per_second()`, truncated to an
+    /// integer. This is exactly the `pl_exp_setup_*` exposure argument.
+    pub exposure_units: u32,
+    /// Exposure-time resolution. `acq_setup` owns it: it sets the camera's
+    /// PVCAM `PARAM_EXP_RES` to this *and* reads `exposure_units` in the same
+    /// unit, so the resolution and the exposure value can never disagree. The
+    /// simulation backend uses it to recover the real exposure duration.
+    pub min_exp_res: MinExpRes,
     pub trigger: TriggerMode,
     /// "Expose-out" mode bits OR'd with the trigger mode (C++ `exposeOutMode`).
     pub expose_out_mode: i32,
