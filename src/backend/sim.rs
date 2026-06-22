@@ -41,6 +41,10 @@ pub struct SimCamera {
     speed_table: Vec<SpdtabPort>,
     pp_features: Vec<PpFeature>,
     state: Mutex<SimState>,
+    /// Simulated sensor temperature (deg C). Settable so the temperature
+    /// monitor can be exercised; decoupled from `state` so a temperature read
+    /// never contends with the acquisition state lock.
+    temp_c: Mutex<f64>,
     abort: Mutex<bool>,
     abort_cv: Condvar,
 }
@@ -85,9 +89,16 @@ impl SimCamera {
                 armed: None,
                 frame_seq: 0,
             }),
+            temp_c: Mutex::new(-15.0),
             abort: Mutex::new(false),
             abort_cv: Condvar::new(),
         })
+    }
+
+    /// Set the simulated sensor temperature (deg C). Used by tests to verify
+    /// the temperature monitor; no equivalent on the real backend.
+    pub fn set_temperature(&self, celsius: f64) {
+        *self.temp_c.lock() = celsius;
     }
 
     fn make_frame(&self, geom: FrameGeom, seq: u64) -> NDDataBuffer {
@@ -152,8 +163,9 @@ impl CameraBackend for SimCamera {
     }
 
     fn temperature(&self) -> BackendResult<f64> {
-        // Stable simulated sensor temperature (deg C).
-        Ok(-15.0)
+        // Simulated sensor temperature (deg C); defaults to -15.0, settable via
+        // `set_temperature`.
+        Ok(*self.temp_c.lock())
     }
 
     fn get_pp(&self, feat_idx: i16, param_idx: i16) -> BackendResult<u32> {

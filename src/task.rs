@@ -118,6 +118,76 @@ pub(crate) fn start_acquisition_task(ctx: AcquisitionContext) -> std::thread::Jo
     rt::run_thread_named("KinetixAcqTask", move || acquisition_loop_async(ctx))
 }
 
+/// Poll interval for the sensor-temperature monitor (C++ `monitorThread`:
+/// `epicsThreadSleep(1)`).
+const TEMP_POLL_INTERVAL: Duration = Duration::from_secs(1);
+
+/// State handed to the temperature-monitor task.
+pub(crate) struct TemperatureMonitorContext {
+    pub port_handle: PortHandle,
+    pub backend: Arc<dyn CameraBackend>,
+    pub temperature_param: usize,
+    pub acquire_param: usize,
+}
+
+/// Spawn the temperature-monitor task thread.
+pub(crate) fn start_temperature_monitor(
+    ctx: TemperatureMonitorContext,
+) -> std::thread::JoinHandle<()> {
+    rt::run_thread_named("KinetixTempMonitor", move || temperature_monitor_loop(ctx))
+}
+
+/// Periodically read the sensor temperature into `KINETIX_TEMP`, but only while
+/// not acquiring — mirrors the C++ `monitorThread`, which polls `PARAM_TEMP`
+/// once per second and skips entirely while `acquisitionActive`.
+///
+/// The C++ coordinated the brief monitor/acquisition overlap with a
+/// `pollingTemperature` busy-wait spun on by the acquisition thread. Here the
+/// gate is the actor-owned `ADAcquire` flag, read through the serialized
+/// [`PortHandle`]: while acquiring, the camera is never touched by this task, so
+/// no spin-wait is needed. (For the PVCAM backend, serializing the residual
+/// gate→read window against camera setup is part of the unverified backend's
+/// hardware bring-up; the simulation backend reads temperature without touching
+/// acquisition state.)
+async fn temperature_monitor_loop(ctx: TemperatureMonitorContext) {
+    loop {
+        rt::sleep(TEMP_POLL_INTERVAL).await;
+
+        // Skip only while definitively acquiring (C++ `if (!acquisitionActive)`).
+        // An undefined ADAcquire (fresh start, never acquired) or a transient
+        // read error falls through to a poll; actor-gone (IOC shutdown) is
+        // detected by the `set` below failing.
+        if matches!(
+            ctx.port_handle.read_int32(ctx.acquire_param, 0).await,
+            Ok(v) if v != 0
+        ) {
+            continue;
+        }
+
+        // A transient backend read error is retried on the next tick rather than
+        // spamming ADStatusMessage every second.
+        let Ok(temp) = ctx.backend.temperature() else {
+            continue;
+        };
+
+        let ok = ctx
+            .port_handle
+            .set_params_and_notify(
+                0,
+                vec![ParamSetValue::Float64 {
+                    reason: ctx.temperature_param,
+                    addr: 0,
+                    value: temp,
+                }],
+            )
+            .await
+            .is_ok();
+        if !ok {
+            break; // actor gone (IOC shutdown)
+        }
+    }
+}
+
 async fn acquisition_loop_async(mut ctx: AcquisitionContext) {
     loop {
         // Wait for a Start (C++ acquisitionThread: epicsEventWait(startEvent_)).
@@ -428,6 +498,63 @@ mod tests {
     fn make(port: &str, x: i32, y: i32) -> crate::driver::KinetixRuntime {
         let backend = Arc::new(SimCamera::open(0, x as u16, y as u16).unwrap());
         create_ad_kinetix(port, x, y, 50_000_000, backend, NDArrayOutput::new()).unwrap()
+    }
+
+    /// Build a runtime but keep the concrete `SimCamera` so a test can drive its
+    /// simulated temperature.
+    fn make_with_sim(port: &str) -> (crate::driver::KinetixRuntime, Arc<SimCamera>) {
+        let sim = Arc::new(SimCamera::open(0, 16, 16).unwrap());
+        let rt =
+            create_ad_kinetix(port, 16, 16, 50_000_000, sim.clone(), NDArrayOutput::new()).unwrap();
+        (rt, sim)
+    }
+
+    #[test]
+    fn temperature_monitor_updates_when_idle() {
+        let (rt, sim) = make_with_sim("KX_TEMPMON");
+        let h = rt.port_handle();
+        // Constructor seeded the param from the initial sim temperature.
+        assert_eq!(
+            h.read_float64_blocking(rt.kx_params.temperature, 0)
+                .unwrap(),
+            -15.0
+        );
+        // Change the simulated temperature; the idle monitor must poll it in.
+        sim.set_temperature(-23.5);
+        std::thread::sleep(TEMP_POLL_INTERVAL + Duration::from_millis(400));
+        assert_eq!(
+            h.read_float64_blocking(rt.kx_params.temperature, 0)
+                .unwrap(),
+            -23.5,
+            "idle temperature monitor must poll the changed value"
+        );
+    }
+
+    #[test]
+    fn temperature_monitor_skips_while_acquiring() {
+        let (rt, sim) = make_with_sim("KX_TEMPACQ");
+        let h = rt.port_handle();
+        // Long continuous acquisition so it stays acquiring across a poll tick.
+        h.write_int32_blocking(rt.ad_params.image_mode, 0, ImageMode::Continuous as i32)
+            .unwrap();
+        h.write_float64_blocking(rt.ad_params.acquire_time, 0, 10.0)
+            .unwrap();
+        h.write_int32_blocking(rt.ad_params.acquire, 0, 1).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+
+        // Change the temperature while acquiring; the monitor must NOT poll it.
+        sim.set_temperature(-77.0);
+        std::thread::sleep(TEMP_POLL_INTERVAL + Duration::from_millis(400));
+        assert_eq!(
+            h.read_float64_blocking(rt.kx_params.temperature, 0)
+                .unwrap(),
+            -15.0,
+            "temperature must not be polled while acquiring"
+        );
+
+        // Stop so the acquisition task winds down before the runtime drops.
+        h.write_int32_blocking(rt.ad_params.acquire, 0, 0).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
     }
 
     #[test]

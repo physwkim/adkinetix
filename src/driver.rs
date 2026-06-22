@@ -24,7 +24,10 @@ use ad_core_rs::runtime as rt;
 
 use crate::backend::CameraBackend;
 use crate::params::KinetixParams;
-use crate::task::{AcqCommand, AcquisitionContext, start_acquisition_task};
+use crate::task::{
+    AcqCommand, AcquisitionContext, TemperatureMonitorContext, start_acquisition_task,
+    start_temperature_monitor,
+};
 use crate::types::{ModeInfo, ModeSelection, compute_mode_info};
 
 /// Default per-frame wait timeout in milliseconds (`KINETIX_WAIT_FOR_FRAME_TO`).
@@ -368,6 +371,8 @@ pub struct KinetixRuntime {
     queued_counter: Arc<QueuedArrayCounter>,
     #[allow(dead_code)]
     task_handle: Option<std::thread::JoinHandle<()>>,
+    #[allow(dead_code)]
+    temp_task_handle: Option<std::thread::JoinHandle<()>>,
 }
 
 impl KinetixRuntime {
@@ -420,6 +425,15 @@ pub fn create_ad_kinetix(
     let shared_output = Arc::new(parking_lot::Mutex::new(array_output));
     let queued_counter = Arc::new(QueuedArrayCounter::new());
 
+    // Periodic sensor-temperature monitor (C++ monitorThread). Shares the
+    // camera backend with the acquisition task; clone before the latter moves it.
+    let temp_task_handle = start_temperature_monitor(TemperatureMonitorContext {
+        port_handle: runtime_handle.port_handle().clone(),
+        backend: backend.clone(),
+        temperature_param: kx_params.temperature,
+        acquire_param: ad_params.acquire,
+    });
+
     let task_handle = start_acquisition_task(AcquisitionContext {
         acq_rx,
         port_handle: runtime_handle.port_handle().clone(),
@@ -438,6 +452,7 @@ pub fn create_ad_kinetix(
         array_output: shared_output,
         queued_counter,
         task_handle: Some(task_handle),
+        temp_task_handle: Some(temp_task_handle),
     })
 }
 
