@@ -40,33 +40,44 @@ Requires a Linux host with the Teledyne Photometrics PVCAM SDK present.
 ### What the SDK provides
 
 The only SDK library this crate links is **`libpvcam.so`** — the sole native
-link directive is `#[link(name = "pvcam")]` (`src/backend/pvcam.rs`). On a
-typical install the lib directory holds a SONAME symlink chain:
+link directive is `#[link(name = "pvcam")]` (`src/backend/pvcam.rs`).
+
+This crate tracks the NSLS2 ADKinetix `use-installed-sdk-linux` layout, which
+links the **system-installed PVCAM SDK** rather than a bundled copy. Its
+`CONFIG_SITE` defaults are:
 
 ```
-libpvcam.so  ->  libpvcam.so.2  ->  libpvcam.so.2.6     # all needed (same lib)
-libADKinetix.a   libADKinetix.so                         # NOT needed
+PVCAM_SDK     = /opt/pvcam/sdk
+PVCAM_LIB     = $(PVCAM_SDK)/library/x86_64   # libpvcam.so lives here
+PVCAM_INCLUDE = $(PVCAM_SDK)/include          # master.h, pvcam.h
+```
+
+The lib directory holds a SONAME symlink chain (all the same library):
+
+```
+libpvcam.so  ->  libpvcam.so.2  ->  libpvcam.so.2.6
 ```
 
 `-lpvcam` resolves through `libpvcam.so`; the runtime loader follows it to
 `libpvcam.so.2.6`, so all three symlink targets must sit in the same directory.
-`libADKinetix.{a,so}` are the **original C++ driver** — this crate reimplements
-that driver in Rust and does not link them.
+(An older bundled layout keeps the same files under `<ADKinetix>/lib/linux-x86_64`
+next to `libADKinetix.{a,so}`; those are the **original C++ driver**, which this
+crate reimplements in Rust and does not link.)
 
-You also need the PVCAM **headers** (`master.h`, `pvcam.h`) to verify the FFI
-(see "Hardware bring-up" below); they are not required to compile, because the
-constants and the `#[repr(C)]` `RgnType` layout are transcribed into
-`pvcam.rs`.
+You also need the PVCAM **headers** (`master.h`, `pvcam.h`, in `$(PVCAM_INCLUDE)`)
+to verify the FFI (see "Hardware bring-up" below); they are not required to
+compile, because the constants and the `#[repr(C)]` `RgnType` layout are
+transcribed into `pvcam.rs`.
 
 ### Linking (no `build.rs` yet)
 
 `#[link(name = "pvcam")]` only names the library; the linker still needs the
-search path. Point it at the lib directory, e.g.
-`/home/<user>/ADKinetix/lib/linux-x86_64`:
+search path. Point it at the SDK lib directory (`$(PVCAM_LIB)`), e.g.
+`/opt/pvcam/sdk/library/x86_64`:
 
 ```sh
 # one-off
-RUSTFLAGS="-L native=/home/bl7c/ADKinetix/lib/linux-x86_64" \
+RUSTFLAGS="-L native=/opt/pvcam/sdk/library/x86_64" \
   cargo build --features pvcam
 ```
 
@@ -74,13 +85,13 @@ or persist it in `.cargo/config.toml` (machine-specific path — do not commit):
 
 ```toml
 [build]
-rustflags = ["-L", "native=/home/bl7c/ADKinetix/lib/linux-x86_64"]
+rustflags = ["-L", "native=/opt/pvcam/sdk/library/x86_64"]
 ```
 
 At **runtime** the same directory must be on the dynamic loader path:
 
 ```sh
-LD_LIBRARY_PATH=/home/bl7c/ADKinetix/lib/linux-x86_64 \
+LD_LIBRARY_PATH=/opt/pvcam/sdk/library/x86_64 \
   ./target/debug/kinetix_ioc ioc/st.cmd
 ```
 
