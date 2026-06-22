@@ -131,6 +131,11 @@ pub trait CameraBackend: Send + Sync {
     /// Current sensor temperature in degrees Celsius (C++ `PARAM_TEMP / 100`).
     fn temperature(&self) -> BackendResult<f64>;
 
+    /// Set the fan-speed setpoint (`PARAM_FAN_SPEED_SETPOINT`). The value is the
+    /// PVCAM enum ordinal selected by the operator; the driver forbids changes
+    /// while acquiring (C++ `writeInt32` `KTX_FanSpeed` branch).
+    fn set_fan_speed(&self, value: i32) -> BackendResult<()>;
+
     /// Read a post-processing parameter value (`GetPpParamValue`).
     fn get_pp(&self, feat_idx: i16, param_idx: i16) -> BackendResult<u32>;
 

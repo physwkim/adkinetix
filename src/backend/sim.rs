@@ -33,6 +33,8 @@ struct SimState {
     pp: Vec<Vec<u32>>,
     armed: Option<ArmedAcq>,
     frame_seq: u64,
+    /// Last fan-speed setpoint applied (PVCAM enum ordinal; 0 = High default).
+    fan_speed: i32,
 }
 
 /// Simulated Kinetix camera.
@@ -88,6 +90,7 @@ impl SimCamera {
                 pp,
                 armed: None,
                 frame_seq: 0,
+                fan_speed: 0,
             }),
             temp_c: Mutex::new(-15.0),
             abort: Mutex::new(false),
@@ -99,6 +102,12 @@ impl SimCamera {
     /// the temperature monitor; no equivalent on the real backend.
     pub fn set_temperature(&self, celsius: f64) {
         *self.temp_c.lock() = celsius;
+    }
+
+    /// Last fan-speed setpoint the driver applied (PVCAM enum ordinal). Used by
+    /// tests to confirm the fan-speed write reached the backend.
+    pub fn fan_speed(&self) -> i32 {
+        self.state.lock().fan_speed
     }
 
     fn make_frame(&self, geom: FrameGeom, seq: u64) -> NDDataBuffer {
@@ -166,6 +175,11 @@ impl CameraBackend for SimCamera {
         // Simulated sensor temperature (deg C); defaults to -15.0, settable via
         // `set_temperature`.
         Ok(*self.temp_c.lock())
+    }
+
+    fn set_fan_speed(&self, value: i32) -> BackendResult<()> {
+        self.state.lock().fan_speed = value;
+        Ok(())
     }
 
     fn get_pp(&self, feat_idx: i16, param_idx: i16) -> BackendResult<u32> {

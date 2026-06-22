@@ -89,6 +89,8 @@ mod ffi {
     pub const PARAM_PAR_SIZE: Uns32 = param_id(CLASS2, TYPE_UNS16, 57);
     pub const PARAM_SER_SIZE: Uns32 = param_id(CLASS2, TYPE_UNS16, 58);
     pub const PARAM_TEMP: Uns32 = param_id(CLASS2, TYPE_INT16, 525);
+    // pvcam.h: PARAM_FAN_SPEED_SETPOINT = (CLASS2<<16)+(TYPE_ENUM<<24)+710.
+    pub const PARAM_FAN_SPEED_SETPOINT: Uns32 = param_id(CLASS2, TYPE_ENUM, 710);
     pub const PARAM_CAM_FW_VERSION: Uns32 = param_id(CLASS2, TYPE_UNS16, 532);
     pub const PARAM_BIT_DEPTH: Uns32 = param_id(CLASS2, TYPE_INT16, 511);
     pub const PARAM_IMAGE_FORMAT: Uns32 = param_id(CLASS2, TYPE_ENUM, 248);
@@ -638,6 +640,12 @@ impl CameraBackend for PvcamCamera {
         // PARAM_TEMP is in hundredths of a degree C.
         let raw: Int16 = self.get_param_scalar(PARAM_TEMP, ATTR_CURRENT)?;
         Ok(raw as f64 / 100.0)
+    }
+
+    fn set_fan_speed(&self, value: i32) -> BackendResult<()> {
+        // PARAM_FAN_SPEED_SETPOINT is a TYPE_ENUM; pl_set_param takes the enum
+        // ordinal as int32 (C++ passes `&value` with `value` an `int`).
+        self.set_param_scalar(PARAM_FAN_SPEED_SETPOINT, value as Int32)
     }
 
     fn get_pp(&self, feat_idx: i16, param_idx: i16) -> BackendResult<u32> {

@@ -307,6 +307,33 @@ impl PortDriver for ADKinetix {
                 self.report_backend_error(&e)?;
             }
             self.refresh_pp_settings()?;
+        } else if reason == self.kx.fan_speed {
+            // C++ writeInt32 KTX_FanSpeed: changing the fan setpoint is refused
+            // while acquiring; otherwise apply it to the camera
+            // (PARAM_FAN_SPEED_SETPOINT). On refusal the parameter is left
+            // unchanged so it keeps reflecting the camera's current setpoint.
+            let acquiring = self
+                .ad
+                .port_base
+                .get_int32_param(self.ad.params.acquire, 0)
+                .unwrap_or(0);
+            if acquiring != 0 {
+                self.ad.port_base.set_string_param(
+                    self.ad.params.status_message,
+                    0,
+                    "Changing fan speed while acquiring is not permitted!".into(),
+                )?;
+            } else {
+                self.ad.port_base.set_int32_param(reason, addr, value)?;
+                match self.backend.set_fan_speed(value) {
+                    Ok(()) => self.ad.port_base.set_string_param(
+                        self.ad.params.status_message,
+                        0,
+                        "Updated fan speed".into(),
+                    )?,
+                    Err(e) => self.report_backend_error(&e)?,
+                }
+            }
         } else if let Some((feat, param)) = self.kx.pp_target(reason) {
             // C++ writeInt32 despeckle/PP branches: set, then read back the
             // (possibly clamped) value the camera accepted.
@@ -460,7 +487,9 @@ pub fn create_ad_kinetix(
 mod tests {
     use super::*;
     use crate::backend::sim::SimCamera;
+    use ad_core_rs::driver::ImageMode;
     use ad_core_rs::plugin::channel::NDArrayOutput;
+    use std::time::Duration;
 
     fn make(port: &str) -> KinetixRuntime {
         let backend = Arc::new(SimCamera::open(0, 128, 96).unwrap());
@@ -560,5 +589,75 @@ mod tests {
                 .unwrap(),
             -15.0
         );
+    }
+
+    #[test]
+    fn fan_speed_write_applies_when_idle() {
+        let sim = Arc::new(SimCamera::open(0, 64, 48).unwrap());
+        let rt = create_ad_kinetix(
+            "KX_FAN",
+            64,
+            48,
+            10_000_000,
+            sim.clone(),
+            NDArrayOutput::new(),
+        )
+        .unwrap();
+        let h = rt.port_handle();
+        h.write_int32_blocking(rt.kx_params.fan_speed, 0, 2)
+            .unwrap();
+        // Param holds the new setpoint and the backend received it.
+        assert_eq!(h.read_int32_blocking(rt.kx_params.fan_speed, 0).unwrap(), 2);
+        assert_eq!(
+            sim.fan_speed(),
+            2,
+            "fan-speed write must reach the backend when idle"
+        );
+    }
+
+    #[test]
+    fn fan_speed_write_refused_while_acquiring() {
+        let sim = Arc::new(SimCamera::open(0, 16, 16).unwrap());
+        let rt = create_ad_kinetix(
+            "KX_FANACQ",
+            16,
+            16,
+            50_000_000,
+            sim.clone(),
+            NDArrayOutput::new(),
+        )
+        .unwrap();
+        let h = rt.port_handle();
+        // Baseline fan speed applied while idle.
+        h.write_int32_blocking(rt.kx_params.fan_speed, 0, 1)
+            .unwrap();
+        assert_eq!(sim.fan_speed(), 1);
+
+        // Long continuous acquisition so it stays acquiring across the write.
+        h.write_int32_blocking(rt.ad_params.image_mode, 0, ImageMode::Continuous as i32)
+            .unwrap();
+        h.write_float64_blocking(rt.ad_params.acquire_time, 0, 10.0)
+            .unwrap();
+        h.write_int32_blocking(rt.ad_params.acquire, 0, 1).unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+
+        // Attempt to change the fan speed while acquiring — must be refused:
+        // neither the backend nor the (camera-reflecting) param changes.
+        h.write_int32_blocking(rt.kx_params.fan_speed, 0, 3)
+            .unwrap();
+        assert_eq!(
+            sim.fan_speed(),
+            1,
+            "fan speed must not reach the backend while acquiring"
+        );
+        assert_eq!(
+            h.read_int32_blocking(rt.kx_params.fan_speed, 0).unwrap(),
+            1,
+            "refused fan-speed param must keep reflecting the camera setpoint"
+        );
+
+        // Stop so the acquisition task winds down before the runtime drops.
+        h.write_int32_blocking(rt.ad_params.acquire, 0, 0).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
