@@ -1,0 +1,42 @@
+[package]
+name = "ad-kinetix-rs"
+version = "0.1.0"
+edition = "2024"
+description = "areaDetector driver for Teledyne Photometrics Kinetix sCMOS cameras (epics-rs port of ADKinetix)"
+publish = false
+
+[features]
+# `sim` is always compiled in (the simulation backend has no native deps), so
+# the crate builds and tests on any host. It is the default backend.
+#
+# `ioc` is on by default: this crate exists to be an areaDetector IOC, so the
+# bare `cargo build` / `cargo run --bin kinetix_ioc` should produce one with no
+# flag. The lib-only fast path (driver/task/sim logic without the EPICS server
+# stack) stays available via `--no-default-features`.
+default = ["ioc"]
+# Real PVCAM SDK backend (libpvcam FFI). Only buildable on a host with the
+# Teledyne Photometrics PVCAM SDK installed (Linux). Gated so the crate still
+# builds/tests on machines without the SDK.
+pvcam = []
+# IOC binary + EPICS device support (CA + PVA). Pulls in the heavier epics-rs
+# server crates.
+ioc = [
+    "dep:epics-base-rs",
+    "dep:ad-plugins-rs",
+    "ad-plugins-rs/ioc",
+    "ad-plugins-rs/pva",
+    "ad-core-rs/ioc",
+    "asyn-rs/epics",
+]
+
+[dependencies]
+ad-core-rs = { path = "../../codes/epics-rs/crates/ad-core-rs" }
+asyn-rs = { path = "../../codes/epics-rs/crates/asyn-rs" }
+ad-plugins-rs = { path = "../../codes/epics-rs/crates/ad-plugins-rs", optional = true }
+epics-base-rs = { path = "../../codes/epics-rs/crates/epics-base-rs", optional = true }
+parking_lot = "0.12"
+
+[[bin]]
+name = "kinetix_ioc"
+path = "src/bin/kinetix_ioc.rs"
+required-features = ["ioc"]

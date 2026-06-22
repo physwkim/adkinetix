@@ -1,0 +1,4 @@
+/target
+**/*.rs.bk
+# machine-specific PVCAM lib search path (see README "Linking")
+/.cargo/config.toml

@@ -1,0 +1,159 @@
+//! Hardware abstraction for the Kinetix camera.
+//!
+//! The driver and the acquisition task talk to the camera only through the
+//! [`CameraBackend`] trait, never to PVCAM directly. This keeps the driver
+//! logic testable on hosts without the SDK and isolates every `unsafe` FFI call
+//! in one place.
+//!
+//! All methods take `&self`: a backend is shared (`Arc<dyn CameraBackend>`)
+//! between the actor-owned driver and the acquisition task, exactly like the
+//! C++ `CameraContext*` was shared between `writeInt32` and the acquisition
+//! thread. Backends use interior mutability for their mutable state.
+
+use std::fmt;
+use std::time::Duration;
+
+use ad_core_rs::driver::ImageMode;
+use ad_core_rs::ndarray::{NDDataBuffer, NDDataType};
+
+use crate::types::{
+    CameraInfo, ModeInfo, ModeSelection, PpFeature, Region, SpdtabPort, TriggerMode,
+};
+
+pub mod sim;
+
+#[cfg(feature = "pvcam")]
+pub mod pvcam;
+
+/// Error from a backend / SDK call. Mirrors `pl_error_code` +
+/// `pl_error_message`.
+#[derive(Debug, Clone)]
+pub struct BackendError {
+    pub code: i32,
+    pub message: String,
+}
+
+impl BackendError {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            code: 0,
+            message: message.into(),
+        }
+    }
+
+    pub fn with_code(code: i32, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for BackendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.code != 0 {
+            write!(f, "PVCAM error {} | {}", self.code, self.message)
+        } else {
+            f.write_str(&self.message)
+        }
+    }
+}
+
+impl std::error::Error for BackendError {}
+
+pub type BackendResult<T> = Result<T, BackendError>;
+
+/// Everything the backend needs to arm one acquisition.
+#[derive(Debug, Clone)]
+pub struct AcqConfig {
+    pub image_mode: ImageMode,
+    pub region: Region,
+    /// Exposure time in milliseconds (PVCAM `pl_exp_setup_*` resolution).
+    pub exposure_ms: u32,
+    pub trigger: TriggerMode,
+    /// "Expose-out" mode bits OR'd with the trigger mode (C++ `exposeOutMode`).
+    pub expose_out_mode: i32,
+    /// Circular-buffer depth for `ImageMode::Multiple` (C++
+    /// `KINETIX_CIRC_BUFF_SIZE`).
+    pub circ_buffer_frames: u32,
+}
+
+/// Geometry of the frames an armed acquisition will produce.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameGeom {
+    pub width: usize,
+    pub height: usize,
+    pub data_type: NDDataType,
+}
+
+impl FrameGeom {
+    /// Number of pixels per frame.
+    pub fn num_pixels(&self) -> usize {
+        self.width * self.height
+    }
+}
+
+/// Result of waiting for the next frame.
+pub enum FrameOutcome {
+    /// A frame arrived. The buffer holds exactly `width * height` typed pixels.
+    Frame(NDDataBuffer),
+    /// No frame arrived within the timeout (C++ `waitForEofEvent` false /
+    /// timeout branch).
+    Timeout,
+    /// Acquisition was aborted via [`CameraBackend::request_abort`] (user stop).
+    Aborted,
+    /// A hardware/SDK error occurred while acquiring.
+    Error(BackendError),
+}
+
+/// Camera operations used by the driver and acquisition task.
+pub trait CameraBackend: Send + Sync {
+    /// Static identity collected when the camera was opened.
+    fn info(&self) -> &CameraInfo;
+
+    /// Readout speed table (ports → speeds → gains). Immutable after open.
+    fn speed_table(&self) -> &[SpdtabPort];
+
+    /// Post-processing feature/parameter tree. Immutable after open.
+    fn pp_features(&self) -> &[PpFeature];
+
+    /// Apply a readout-mode selection (port / speed / gain). Mirrors
+    /// `selectSpeedTableMode` + `updateReadoutPortDesc`.
+    fn select_mode(&self, sel: ModeSelection) -> BackendResult<ModeInfo>;
+
+    /// Current sensor temperature in degrees Celsius (C++ `PARAM_TEMP / 100`).
+    fn temperature(&self) -> BackendResult<f64>;
+
+    /// Read a post-processing parameter value (`GetPpParamValue`).
+    fn get_pp(&self, feat_idx: i16, param_idx: i16) -> BackendResult<u32>;
+
+    /// Write a post-processing parameter value (`SetPpParamValue`).
+    fn set_pp(&self, feat_idx: i16, param_idx: i16, value: u32) -> BackendResult<()>;
+
+    /// Reset all post-processing settings to defaults (`pl_pp_reset`).
+    fn pp_reset(&self) -> BackendResult<()>;
+
+    /// Arm an acquisition (`pl_exp_setup_seq` / `pl_exp_setup_cont`), returning
+    /// the frame geometry. Clears any pending abort flag.
+    fn acq_setup(&self, cfg: &AcqConfig) -> BackendResult<FrameGeom>;
+
+    /// Start the armed acquisition (`pl_exp_start_seq` / `pl_exp_start_cont`).
+    fn acq_start(&self) -> BackendResult<()>;
+
+    /// Block until the next frame, an abort, or `timeout`. Mirrors
+    /// `waitForEofEvent` + the per-mode re-arm logic of the C++ loop: in
+    /// sequence modes the backend re-arms internally between frames, so the
+    /// caller just keeps calling this.
+    fn acq_wait_frame(&self, timeout: Duration) -> FrameOutcome;
+
+    /// Tear down the current acquisition (abort/finish + free buffers).
+    fn acq_stop(&self) -> BackendResult<()>;
+
+    /// Signal a pending [`acq_wait_frame`] to return [`FrameOutcome::Aborted`].
+    ///
+    /// Called from the driver (actor thread) when the user clears `ADAcquire`,
+    /// mirroring the C++ `acquireStop` setting `threadAbortFlag` and notifying
+    /// the EOF condition. This only unblocks the wait; the actual hardware
+    /// teardown happens on the acquisition thread via [`acq_stop`].
+    fn request_abort(&self);
+}

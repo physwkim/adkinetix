@@ -1,0 +1,234 @@
+//! Plain-Rust domain types shared by the driver and the camera backends.
+//!
+//! These mirror the enums and small structs from the C++ `ADKinetix.h` /
+//! `ADKinetixDS.h`, but expressed as Rust types that do not depend on the
+//! PVCAM headers. The FFI backend translates between these and the raw PVCAM
+//! constants; the simulation backend uses them directly.
+
+use ad_core_rs::ndarray::NDDataType;
+
+/// EPICS-facing trigger mode (`KINETIX_TRIGGER_MODE` in `ADKinetix.h`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i32)]
+pub enum TriggerMode {
+    Internal = 0,
+    Edge = 1,
+    Gate = 2,
+}
+
+impl TriggerMode {
+    pub fn from_i32(v: i32) -> Self {
+        match v {
+            1 => Self::Edge,
+            2 => Self::Gate,
+            _ => Self::Internal,
+        }
+    }
+}
+
+/// Communication interface reported by the camera
+/// (`KINETIX_COMM_INTERFACE` in `ADKinetix.h`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i32)]
+pub enum CommInterface {
+    Unknown = 0,
+    Usb = 1,
+    Usb11 = 2,
+    Usb20 = 3,
+    Usb30 = 4,
+    Usb31 = 5,
+    Pcie = 6,
+    PcieX1 = 7,
+    PcieX4 = 8,
+    PcieX8 = 9,
+    Virtual = 10,
+    Ethernet = 11,
+}
+
+/// Pixel/image format reported by the camera after acquisition setup.
+///
+/// PVCAM reports many formats; this driver only handles the monochrome ones
+/// that the C++ driver supported (`PL_IMAGE_FORMAT_MONO8` / `MONO16`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageFormat {
+    Mono8,
+    Mono16,
+}
+
+impl ImageFormat {
+    /// areaDetector data type for this image format.
+    pub fn nd_data_type(self) -> NDDataType {
+        match self {
+            Self::Mono8 => NDDataType::UInt8,
+            Self::Mono16 => NDDataType::UInt16,
+        }
+    }
+
+    /// Image format implied by a gain's bit depth (C++ `selectSpeedTableMode`:
+    /// bit depth 8 ⇒ MONO8, otherwise MONO16).
+    pub fn from_bit_depth(bit_depth: i16) -> Self {
+        if bit_depth == 8 {
+            Self::Mono8
+        } else {
+            Self::Mono16
+        }
+    }
+}
+
+/// Sensor region of interest + binning (mirrors PVCAM `rgn_type`).
+///
+/// `s1`/`s2` are the serial (X) start/stop pixels (inclusive), `p1`/`p2` the
+/// parallel (Y) start/stop pixels (inclusive), `sbin`/`pbin` the binning
+/// factors. This matches `ADKinetix::updateCameraRegion`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Region {
+    pub s1: u16,
+    pub s2: u16,
+    pub sbin: u16,
+    pub p1: u16,
+    pub p2: u16,
+    pub pbin: u16,
+}
+
+impl Region {
+    /// Width in (binned) pixels — C++ `getCurrentFrameDimensions` dim[0].
+    pub fn width(&self) -> usize {
+        let sbin = self.sbin.max(1);
+        ((self.s2 as i32 - self.s1 as i32 + 1).max(0) as usize) / sbin as usize
+    }
+
+    /// Height in (binned) pixels — C++ `getCurrentFrameDimensions` dim[1].
+    pub fn height(&self) -> usize {
+        let pbin = self.pbin.max(1);
+        ((self.p2 as i32 - self.p1 as i32 + 1).max(0) as usize) / pbin as usize
+    }
+}
+
+/// One gain entry under a speed (`SpdtabGain` in `ADKinetixDS.h`).
+#[derive(Debug, Clone)]
+pub struct SpdtabGain {
+    /// 1-based gain index.
+    pub index: i32,
+    pub name: String,
+    pub bit_depth: i16,
+}
+
+/// One readout-rate entry under a port (`SpdtabSpeed`).
+#[derive(Debug, Clone)]
+pub struct SpdtabSpeed {
+    /// 0-based speed index.
+    pub index: i32,
+    pub pix_time_ns: u16,
+    pub gains: Vec<SpdtabGain>,
+}
+
+/// One readout-port entry (`SpdtabPort`).
+#[derive(Debug, Clone)]
+pub struct SpdtabPort {
+    /// PVCAM enum value of the port (not necessarily zero-based).
+    pub value: i32,
+    pub name: String,
+    pub speeds: Vec<SpdtabSpeed>,
+}
+
+/// Selection into the speed table (port / speed / gain indices).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModeSelection {
+    pub port_idx: usize,
+    pub speed_idx: usize,
+    pub gain_idx: usize,
+}
+
+/// Result of applying a [`ModeSelection`] (`selectSpeedTableMode` /
+/// `updateReadoutPortDesc`).
+#[derive(Debug, Clone)]
+pub struct ModeInfo {
+    pub valid: bool,
+    pub data_type: NDDataType,
+    pub bit_depth: i16,
+    pub pix_time_ns: u16,
+    /// "Mode: <port> @ <nspp> nspp w/ <bpp> bpp" readout-mode summary.
+    pub readout_mode: String,
+    pub port_desc: String,
+    pub speed_desc: String,
+    pub gain_desc: String,
+}
+
+/// Static information about an opened camera (C++ collects this in the
+/// constructor).
+#[derive(Debug, Clone)]
+pub struct CameraInfo {
+    pub cam_name: String,
+    pub model: String,
+    pub vendor: String,
+    pub serial_number: String,
+    pub firmware_version: String,
+    pub sdk_version: String,
+    pub interface: CommInterface,
+    pub sensor_res_x: u16,
+    pub sensor_res_y: u16,
+}
+
+/// One post-processing parameter (`PvcamPpParameter`).
+#[derive(Debug, Clone)]
+pub struct PpParameter {
+    pub index: i16,
+    pub id: u32,
+    pub name: String,
+    pub min_value: u32,
+    pub max_value: u32,
+    pub def_value: u32,
+}
+
+/// One post-processing feature with its parameters (`PvcamPpFeature`).
+#[derive(Debug, Clone)]
+pub struct PpFeature {
+    pub index: i16,
+    pub id: u32,
+    pub name: String,
+    pub parameters: Vec<PpParameter>,
+}
+
+/// Compute [`ModeInfo`] for a selection against a speed table.
+///
+/// Mirrors `updateReadoutPortDesc` + the description building in
+/// `selectSpeedTableMode`: it builds the port/speed/gain description strings and
+/// resolves the data type from the selected gain's bit depth. It does **not**
+/// touch hardware — the driver uses it for read-back display, the backend's
+/// `select_mode` uses it after applying the selection.
+pub fn compute_mode_info(table: &[SpdtabPort], sel: ModeSelection) -> ModeInfo {
+    let port = table.get(sel.port_idx);
+    let speed = port.and_then(|p| p.speeds.get(sel.speed_idx));
+    let gain = speed.and_then(|s| s.gains.get(sel.gain_idx));
+
+    match (port, speed, gain) {
+        (Some(port), Some(speed), Some(gain)) => {
+            let fmt = ImageFormat::from_bit_depth(gain.bit_depth);
+            ModeInfo {
+                valid: true,
+                data_type: fmt.nd_data_type(),
+                bit_depth: gain.bit_depth,
+                pix_time_ns: speed.pix_time_ns,
+                readout_mode: format!(
+                    "Mode: {} @ {} nspp w/ {} bpp",
+                    port.name, speed.pix_time_ns, gain.bit_depth
+                ),
+                port_desc: port.name.clone(),
+                speed_desc: format!("Pixel time: {} ns", speed.pix_time_ns),
+                gain_desc: format!("{}, {} bpp", gain.name, gain.bit_depth),
+            }
+        }
+        _ => ModeInfo {
+            valid: false,
+            data_type: NDDataType::UInt16,
+            bit_depth: 16,
+            pix_time_ns: 0,
+            readout_mode: "Invalid".into(),
+            port_desc: port
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| "Not Available".into()),
+            speed_desc: "Invalid".into(),
+            gain_desc: "Invalid".into(),
+        },
+    }
+}

@@ -1,0 +1,341 @@
+#=================================================================#
+# ADKinetix.template — Kinetix-specific records (epics-rs port)
+#
+# Detector-specific parameters only. Load this ALONGSIDE the standard
+# areaDetector base records:
+#   dbLoadRecords("$(ADCORE)/db/ADBase.template", "P=...,R=...,PORT=...")
+#   dbLoadRecords("$(ADKINETIX)/db/ADKinetix.template", "P=...,R=...,PORT=...")
+#
+# Param strings match the asyn parameters created in KinetixParams::create.
+#=================================================================#
+
+#--------------------- Readout mode / speed table --------------------#
+#
+# mbbi/mbbo translate the raw value (RVAL) to the menu index (VAL) via the
+# *VL value fields. They MUST be present or any non-zero index reads back as
+# 65535 (no matching state). The selection range is dynamic; four static
+# states (0..3) cover the Kinetix port/speed/gain tables, mirroring the
+# original ADKinetix.template.
+
+record(mbbo, "$(P)$(R)ReadoutPortIdx") {
+    field(PINI, "YES")
+    field(DTYP, "asynInt32")
+    field(OUT,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))KINETIX_READOUT_PORT_IDX")
+    field(ZRST, "0") field(ZRVL, "0")
+    field(ONST, "1") field(ONVL, "1")
+    field(TWST, "2") field(TWVL, "2")
+    field(THST, "3") field(THVL, "3")
+}
+record(mbbi, "$(P)$(R)ReadoutPortIdx_RBV") {
+    field(DTYP, "asynInt32")
+    field(INP,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))KINETIX_READOUT_PORT_IDX")
+    field(SCAN, "I/O Intr")
+    field(ZRST, "0") field(ZRVL, "0")
+    field(ONST, "1") field(ONVL, "1")
+    field(TWST, "2") field(TWVL, "2")
+    field(THST, "3") field(THVL, "3")
+}
+
+record(mbbo, "$(P)$(R)SpeedIdx") {
+    field(PINI, "YES")
+    field(DTYP, "asynInt32")
+    field(OUT,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))KINETIX_SPEED_IDX")
+    field(ZRST, "0") field(ZRVL, "0")
+    field(ONST, "1") field(ONVL, "1")
+    field(TWST, "2") field(TWVL, "2")
+    field(THST, "3") field(THVL, "3")
+}
+record(mbbi, "$(P)$(R)SpeedIdx_RBV") {
+    field(DTYP, "asynInt32")
+    field(INP,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))KINETIX_SPEED_IDX")
+    field(SCAN, "I/O Intr")
+    field(ZRST, "0") field(ZRVL, "0")
+    field(ONST, "1") field(ONVL, "1")
+    field(TWST, "2") field(TWVL, "2")
+    field(THST, "3") field(THVL, "3")
+}
+
+record(mbbo, "$(P)$(R)GainIdx") {
+    field(PINI, "YES")
+    field(DTYP, "asynInt32")
+    field(OUT,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))KINETIX_GAIN_IDX")
+    field(ZRST, "0") field(ZRVL, "0")
+    field(ONST, "1") field(ONVL, "1")
+    field(TWST, "2") field(TWVL, "2")
+    field(THST, "3") field(THVL, "3")
+}
+record(mbbi, "$(P)$(R)GainIdx_RBV") {
+    field(DTYP, "asynInt32")
+    field(INP,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))KINETIX_GAIN_IDX")
+    field(SCAN, "I/O Intr")
+    field(ZRST, "0") field(ZRVL, "0")
+    field(ONST, "1") field(ONVL, "1")
+    field(TWST, "2") field(TWVL, "2")
+    field(THST, "3") field(THVL, "3")
+}
+
+record(bo, "$(P)$(R)ApplyReadoutMode") {
+    field(DTYP, "asynInt32")
+    field(OUT,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))KINETIX_APPLY_MODE")
+    field(ZNAM, "Done")
+    field(ONAM, "Apply")
+}
+record(bi, "$(P)$(R)ReadoutModeValid_RBV") {
+    field(DTYP, "asynInt32")
+    field(INP,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))KINETIX_MODE_VALID")
+    field(SCAN, "I/O Intr")
+    field(ZNAM, "Invalid")
+    field(ONAM, "Valid")
+}
+
+record(waveform, "$(P)$(R)ReadoutMode_RBV") {
+    field(DTYP, "asynOctetRead")
+    field(INP,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))KINETIX_READOUT_MODE")
+    field(FTVL, "CHAR")
+    field(NELM, "256")
+    field(SCAN, "I/O Intr")
+}
+record(stringin, "$(P)$(R)ReadoutPortName_RBV") {
+    field(DTYP, "asynOctetRead")
+    field(INP,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))KINETIX_READOUT_PORT_DESC")
+    field(SCAN, "I/O Intr")
+}
+record(stringin, "$(P)$(R)SpeedDesc_RBV") {
+    field(DTYP, "asynOctetRead")
+    field(INP,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))KINETIX_SPEED_DESC")
+    field(SCAN, "I/O Intr")
+}
+record(stringin, "$(P)$(R)GainDesc_RBV") {
+    field(DTYP, "asynOctetRead")
+    field(INP,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))KINETIX_GAIN_DESC")
+    field(SCAN, "I/O Intr")
+}
+
+#--------------------- Trigger / exposure-out / status ---------------#
+
+record(mbbo, "$(P)$(R)ExposeOutMode") {
+    field(PINI, "YES")
+    field(DTYP, "asynInt32")
+    field(OUT,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))KINETIX_EXPOSE_OUT_MODE")
+    field(ZRST, "First Row")        field(ZRVL, "0")
+    field(ONST, "All Row")          field(ONVL, "1")
+    field(TWST, "Any Row")          field(TWVL, "2")
+    field(THST, "Rolling Shutter")  field(THVL, "3")
+    field(FRST, "Line Trigger")     field(FRVL, "4")
+    field(FVST, "Global Shutter")   field(FVVL, "5")
+    field(SXST, "Max Expose out")   field(SXVL, "6")
+}
+
+record(mbbi, "$(P)$(R)SelectedInterface_RBV") {
+    field(DTYP, "asynInt32")
+    field(INP,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))KINETIX_INTERFACE")
+    field(SCAN, "I/O Intr")
+    field(ZRST, "Unknown")  field(ZRVL, "0")
+    field(ONST, "USB")      field(ONVL, "1")
+    field(TWST, "USB 1.1")  field(TWVL, "2")
+    field(THST, "USB 2.0")  field(THVL, "3")
+    field(FRST, "USB 3.0")  field(FRVL, "4")
+    field(FVST, "USB 3.1")  field(FVVL, "5")
+    field(SXST, "PCIe")     field(SXVL, "6")
+    field(SVST, "PCIe x1")  field(SVVL, "7")
+    field(EIST, "PCIe x4")  field(EIVL, "8")
+    field(NIST, "PCIe x8")  field(NIVL, "9")
+    field(TEST, "Virtual")  field(TEVL, "10")
+    field(ELST, "Ethernet") field(ELVL, "11")
+}
+
+record(ai, "$(P)$(R)Temperature_RBV") {
+    field(DTYP, "asynFloat64")
+    field(INP,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))KINETIX_TEMP")
+    field(PREC, "2")
+    field(EGU,  "C")
+    field(SCAN, "I/O Intr")
+}
+
+record(longout, "$(P)$(R)FanSpeed") {
+    field(DTYP, "asynInt32")
+    field(OUT,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))KINETIX_FAN_SPEED")
+}
+
+record(bo, "$(P)$(R)StopAcqOnTimeout") {
+    field(PINI, "YES")
+    field(DTYP, "asynInt32")
+    field(OUT,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))KINETIX_STOP_ACQ_ON_TO")
+    field(ZNAM, "No")
+    field(ONAM, "Yes")
+}
+record(bi, "$(P)$(R)StopAcqOnTimeout_RBV") {
+    field(DTYP, "asynInt32")
+    field(INP,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))KINETIX_STOP_ACQ_ON_TO")
+    field(SCAN, "I/O Intr")
+    field(ZNAM, "No")
+    field(ONAM, "Yes")
+}
+
+record(ao, "$(P)$(R)WaitForFrameTO") {
+    field(PINI, "YES")
+    field(DTYP, "asynInt32")
+    field(OUT,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))KINETIX_WAIT_FOR_FRAME_TO")
+    field(EGU,  "ms")
+    field(VAL,  "5000")
+}
+
+#--------------------- Post-processing: despeckle bright -------------#
+
+record(bo, "$(P)$(R)DespeckleBrightLowEnable") {
+    field(DTYP, "asynInt32")
+    field(OUT,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))DESP_BRT_LOW_ENABLE")
+    field(ZNAM, "Disable")
+    field(ONAM, "Enable")
+}
+record(bi, "$(P)$(R)DespeckleBrightLowEnable_RBV") {
+    field(DTYP, "asynInt32")
+    field(INP,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))DESP_BRT_LOW_ENABLE")
+    field(SCAN, "I/O Intr")
+    field(ZNAM, "Disable")
+    field(ONAM, "Enable")
+}
+record(longout, "$(P)$(R)DespeckleBrightLowThreshold") {
+    field(DTYP, "asynInt32")
+    field(OUT,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))DESP_BRT_LOW_THRES")
+}
+record(longin, "$(P)$(R)DespeckleBrightLowThreshold_RBV") {
+    field(DTYP, "asynInt32")
+    field(INP,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))DESP_BRT_LOW_THRES")
+    field(SCAN, "I/O Intr")
+}
+
+record(bo, "$(P)$(R)DespeckleBrightHighEnable") {
+    field(DTYP, "asynInt32")
+    field(OUT,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))DESP_BRT_HIGH_ENABLE")
+    field(ZNAM, "Disable")
+    field(ONAM, "Enable")
+}
+record(bi, "$(P)$(R)DespeckleBrightHighEnable_RBV") {
+    field(DTYP, "asynInt32")
+    field(INP,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))DESP_BRT_HIGH_ENABLE")
+    field(SCAN, "I/O Intr")
+    field(ZNAM, "Disable")
+    field(ONAM, "Enable")
+}
+record(longout, "$(P)$(R)DespeckleBrightHighThreshold") {
+    field(DTYP, "asynInt32")
+    field(OUT,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))DESP_BRT_HIGH_THRES")
+}
+record(longin, "$(P)$(R)DespeckleBrightHighThreshold_RBV") {
+    field(DTYP, "asynInt32")
+    field(INP,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))DESP_BRT_HIGH_THRES")
+    field(SCAN, "I/O Intr")
+}
+record(longout, "$(P)$(R)DespeckleBrightHighMinAduAffected") {
+    field(DTYP, "asynInt32")
+    field(OUT,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))DESP_BRT_HIGH_MIN_ADU_AFFECT")
+}
+record(longin, "$(P)$(R)DespeckleBrightHighMinAduAffected_RBV") {
+    field(DTYP, "asynInt32")
+    field(INP,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))DESP_BRT_HIGH_MIN_ADU_AFFECT")
+    field(SCAN, "I/O Intr")
+}
+
+#--------------------- Post-processing: despeckle dark ---------------#
+
+record(bo, "$(P)$(R)DespeckleDarkLowEnable") {
+    field(DTYP, "asynInt32")
+    field(OUT,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))DESP_DARK_LOW_ENABLE")
+    field(ZNAM, "Disable")
+    field(ONAM, "Enable")
+}
+record(bi, "$(P)$(R)DespeckleDarkLowEnable_RBV") {
+    field(DTYP, "asynInt32")
+    field(INP,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))DESP_DARK_LOW_ENABLE")
+    field(SCAN, "I/O Intr")
+    field(ZNAM, "Disable")
+    field(ONAM, "Enable")
+}
+record(longout, "$(P)$(R)DespeckleDarkLowThreshold") {
+    field(DTYP, "asynInt32")
+    field(OUT,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))DESP_DARK_LOW_THRES")
+}
+record(longin, "$(P)$(R)DespeckleDarkLowThreshold_RBV") {
+    field(DTYP, "asynInt32")
+    field(INP,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))DESP_DARK_LOW_THRES")
+    field(SCAN, "I/O Intr")
+}
+
+record(bo, "$(P)$(R)DespeckleDarkHighEnable") {
+    field(DTYP, "asynInt32")
+    field(OUT,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))DESP_DARK_HIGH_ENABLE")
+    field(ZNAM, "Disable")
+    field(ONAM, "Enable")
+}
+record(bi, "$(P)$(R)DespeckleDarkHighEnable_RBV") {
+    field(DTYP, "asynInt32")
+    field(INP,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))DESP_DARK_HIGH_ENABLE")
+    field(SCAN, "I/O Intr")
+    field(ZNAM, "Disable")
+    field(ONAM, "Enable")
+}
+record(longout, "$(P)$(R)DespeckleDarkHighThreshold") {
+    field(DTYP, "asynInt32")
+    field(OUT,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))DESP_DARK_HIGH_THRES")
+}
+record(longin, "$(P)$(R)DespeckleDarkHighThreshold_RBV") {
+    field(DTYP, "asynInt32")
+    field(INP,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))DESP_DARK_HIGH_THRES")
+    field(SCAN, "I/O Intr")
+}
+record(longout, "$(P)$(R)DespeckleDarkHighMinAduAffected") {
+    field(DTYP, "asynInt32")
+    field(OUT,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))DESP_DARK_HIGH_MIN_ADU_AFFECT")
+}
+record(longin, "$(P)$(R)DespeckleDarkHighMinAduAffected_RBV") {
+    field(DTYP, "asynInt32")
+    field(INP,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))DESP_DARK_HIGH_MIN_ADU_AFFECT")
+    field(SCAN, "I/O Intr")
+}
+
+#--------------------- Large cluster / frame average -----------------#
+
+record(bo, "$(P)$(R)LargeClusterCorrectionEnable") {
+    field(DTYP, "asynInt32")
+    field(OUT,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))LG_CLUSTER_CORR_ENABLE")
+    field(ZNAM, "Disable")
+    field(ONAM, "Enable")
+}
+record(bi, "$(P)$(R)LargeClusterCorrectionEnable_RBV") {
+    field(DTYP, "asynInt32")
+    field(INP,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))LG_CLUSTER_CORR_ENABLE")
+    field(SCAN, "I/O Intr")
+    field(ZNAM, "Disable")
+    field(ONAM, "Enable")
+}
+
+record(bo, "$(P)$(R)FrameAverageEnable") {
+    field(DTYP, "asynInt32")
+    field(OUT,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))FRM_AVG_ENABLE")
+    field(ZNAM, "Disable")
+    field(ONAM, "Enable")
+}
+record(bi, "$(P)$(R)FrameAverageEnable_RBV") {
+    field(DTYP, "asynInt32")
+    field(INP,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))FRM_AVG_ENABLE")
+    field(SCAN, "I/O Intr")
+    field(ZNAM, "Disable")
+    field(ONAM, "Enable")
+}
+record(longout, "$(P)$(R)FrameAverageCount") {
+    field(DTYP, "asynInt32")
+    field(OUT,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))FRM_AVG_CNT")
+}
+record(longin, "$(P)$(R)FrameAverageCount_RBV") {
+    field(DTYP, "asynInt32")
+    field(INP,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))FRM_AVG_CNT")
+    field(SCAN, "I/O Intr")
+}
+
+record(bo, "$(P)$(R)ResetPostProcessingSettings") {
+    field(DTYP, "asynInt32")
+    field(OUT,  "@asyn($(PORT),$(ADDR=0),$(TIMEOUT=1))RST_PP_SET")
+    field(ZNAM, "Done")
+    field(ONAM, "Reset")
+}
