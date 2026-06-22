@@ -161,22 +161,16 @@ impl KinetixAcqConfig {
         kx: &KinetixParams,
     ) -> AsynResult<Self> {
         // Region from ADMinX/ADSizeX/ADMinY/ADSizeY/ADBinX/ADBinY
-        // (C++ updateCameraRegion).
-        let min_x = handle.read_int32(ad.min_x, 0).await.unwrap_or(0).max(0) as u16;
-        let size_x = handle.read_int32(ad.size_x, 0).await?.max(1) as u16;
-        let min_y = handle.read_int32(ad.min_y, 0).await.unwrap_or(0).max(0) as u16;
-        let size_y = handle.read_int32(ad.size_y, 0).await?.max(1) as u16;
-        let bin_x = handle.read_int32(ad.bin_x, 0).await.unwrap_or(1).max(1) as u16;
-        let bin_y = handle.read_int32(ad.bin_y, 0).await.unwrap_or(1).max(1) as u16;
+        // (C++ updateCameraRegion). `from_ad_roi` owns the offset/clamp math
+        // (stop = min + size - 1); `?` keeps the size reads required.
+        let min_x = handle.read_int32(ad.min_x, 0).await.unwrap_or(0);
+        let size_x = handle.read_int32(ad.size_x, 0).await?;
+        let min_y = handle.read_int32(ad.min_y, 0).await.unwrap_or(0);
+        let size_y = handle.read_int32(ad.size_y, 0).await?;
+        let bin_x = handle.read_int32(ad.bin_x, 0).await.unwrap_or(1);
+        let bin_y = handle.read_int32(ad.bin_y, 0).await.unwrap_or(1);
 
-        let region = Region {
-            s1: min_x,
-            s2: size_x.saturating_sub(1),
-            sbin: bin_x,
-            p1: min_y,
-            p2: size_y.saturating_sub(1),
-            pbin: bin_y,
-        };
+        let region = Region::from_ad_roi(min_x, size_x, bin_x, min_y, size_y, bin_y);
 
         let acquire_time = handle.read_float64(ad.acquire_time, 0).await?;
         let acquire_period = handle.read_float64(ad.acquire_period, 0).await?;

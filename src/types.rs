@@ -156,6 +156,38 @@ impl Region {
         let pbin = self.pbin.max(1);
         ((self.p2 as i32 - self.p1 as i32 + 1).max(0) as usize) / pbin as usize
     }
+
+    /// Build a region from areaDetector ROI parameters (raw, as read from
+    /// `ADMinX`/`ADSizeX`/`ADBinX` and the Y equivalents).
+    ///
+    /// `min_*` is the first readout pixel, `size_*` the readout extent, `bin_*`
+    /// the binning. The PVCAM stop pixel is **inclusive**, so the stop is
+    /// `s2 = min + size - 1` — the start offset MUST be added. Using `size - 1`
+    /// (as OLD ADKinetix did) mis-sizes any ROI with a non-zero origin and only
+    /// coincides at full frame (`min == 0`); NEW upstream
+    /// (`updateCameraRegion`: `stop = start + size`) is matched here.
+    ///
+    /// Inputs are clamped: `min >= 0`, `size >= 1`, `bin >= 1`, so the result
+    /// always satisfies `s2 >= s1` / `p2 >= p1`.
+    pub fn from_ad_roi(
+        min_x: i32,
+        size_x: i32,
+        bin_x: i32,
+        min_y: i32,
+        size_y: i32,
+        bin_y: i32,
+    ) -> Self {
+        let s1 = min_x.max(0) as u16;
+        let p1 = min_y.max(0) as u16;
+        Self {
+            s1,
+            s2: s1.saturating_add(size_x.max(1) as u16).saturating_sub(1),
+            sbin: bin_x.max(1) as u16,
+            p1,
+            p2: p1.saturating_add(size_y.max(1) as u16).saturating_sub(1),
+            pbin: bin_y.max(1) as u16,
+        }
+    }
 }
 
 /// One gain entry under a speed (`SpdtabGain` in `ADKinetixDS.h`).
@@ -289,7 +321,34 @@ pub fn compute_mode_info(table: &[SpdtabPort], sel: ModeSelection) -> ModeInfo {
 
 #[cfg(test)]
 mod tests {
-    use super::MinExpRes;
+    use super::{MinExpRes, Region};
+
+    #[test]
+    fn from_ad_roi_adds_start_offset_to_stop() {
+        // Full frame (MinX = 0): stop = size - 1, behaviour unchanged.
+        let full = Region::from_ad_roi(0, 512, 1, 0, 480, 1);
+        assert_eq!((full.s1, full.s2), (0, 511));
+        assert_eq!((full.p1, full.p2), (0, 479));
+        assert_eq!((full.width(), full.height()), (512, 480));
+
+        // Offset ROI (the bug): readout extent MUST equal ADSizeX/ADSizeY
+        // regardless of the origin — i.e. stop = min + size - 1, not size - 1.
+        let roi = Region::from_ad_roi(100, 512, 1, 40, 480, 1);
+        assert_eq!((roi.s1, roi.s2), (100, 611));
+        assert_eq!((roi.p1, roi.p2), (40, 519));
+        assert_eq!((roi.width(), roi.height()), (512, 480));
+
+        // Binning divides the (offset) extent, not the absolute stop.
+        let binned = Region::from_ad_roi(100, 512, 2, 40, 480, 4);
+        assert_eq!((binned.s1, binned.s2), (100, 611));
+        assert_eq!((binned.width(), binned.height()), (256, 120));
+
+        // Clamps: min floored to 0, size to 1, bin to 1; never s2 < s1.
+        let clamped = Region::from_ad_roi(-5, 0, 0, -5, 0, 0);
+        assert_eq!((clamped.s1, clamped.s2), (0, 0));
+        assert!(clamped.s2 >= clamped.s1 && clamped.p2 >= clamped.p1);
+        assert_eq!((clamped.width(), clamped.height()), (1, 1));
+    }
 
     #[test]
     fn min_exp_res_from_i32_maps_menu_values() {
