@@ -85,7 +85,11 @@ mod ffi {
     pub const PARAM_CAM_INTERFACE_TYPE: Uns32 = param_id(CLASS0, TYPE_ENUM, 10);
     pub const PARAM_VENDOR_NAME: Uns32 = param_id(CLASS2, TYPE_CHAR_PTR, 131);
     pub const PARAM_PRODUCT_NAME: Uns32 = param_id(CLASS2, TYPE_CHAR_PTR, 132);
-    pub const PARAM_CAMERA_PART_NUMBER: Uns32 = param_id(CLASS2, TYPE_CHAR_PTR, 133);
+    // pvcam.h: PARAM_HEAD_SER_NUM_ALPHA = (CLASS2<<16)+(TYPE_CHAR_PTR<<24)+533.
+    // The camera-head alpha serial NEW upstream reports as ADSerialNumber.
+    // (OLD's PARAM_CAMERA_PART_NUMBER, index 133, was the part number, not the
+    // serial, and is no longer read.)
+    pub const PARAM_HEAD_SER_NUM_ALPHA: Uns32 = param_id(CLASS2, TYPE_CHAR_PTR, 533);
     pub const PARAM_PAR_SIZE: Uns32 = param_id(CLASS2, TYPE_UNS16, 57);
     pub const PARAM_SER_SIZE: Uns32 = param_id(CLASS2, TYPE_UNS16, 58);
     pub const PARAM_TEMP: Uns32 = param_id(CLASS2, TYPE_INT16, 525);
@@ -381,7 +385,9 @@ impl PvcamCamera {
     fn read_info(&mut self) -> BackendResult<()> {
         self.info.vendor = self.get_str(PARAM_VENDOR_NAME).unwrap_or_default();
         self.info.model = self.get_str(PARAM_PRODUCT_NAME).unwrap_or_default();
-        self.info.serial_number = self.get_str(PARAM_CAMERA_PART_NUMBER).unwrap_or_default();
+        // ADSerialNumber: the camera-head alpha serial (NEW upstream). OLD read
+        // PARAM_CAMERA_PART_NUMBER here, which is the part number, not the serial.
+        self.info.serial_number = self.get_str(PARAM_HEAD_SER_NUM_ALPHA).unwrap_or_default();
 
         let fw: Uns16 = self.get_param_scalar(PARAM_CAM_FW_VERSION, ATTR_CURRENT)?;
         self.info.firmware_version = format!("{}.{}", (fw >> 8) & 0xff, fw & 0xff);
