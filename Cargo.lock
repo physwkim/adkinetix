@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "ad-core-rs"
-version = "0.20.2"
+version = "0.20.3"
 dependencies = [
  "asyn-rs",
  "epics-base-rs",
@@ -29,7 +29,7 @@ dependencies = [
 
 [[package]]
 name = "ad-plugins-rs"
-version = "0.20.2"
+version = "0.20.3"
 dependencies = [
  "ad-core-rs",
  "asyn-rs",
@@ -201,7 +201,7 @@ dependencies = [
 
 [[package]]
 name = "asyn-rs"
-version = "0.20.2"
+version = "0.20.3"
 dependencies = [
  "bitflags",
  "epics-base-rs",
@@ -693,7 +693,7 @@ checksum = "869b0adbda23651a9c5c0c3d270aac9fcb52e8622a8f2b17e57802d7791962f2"
 
 [[package]]
 name = "epics-base-rs"
-version = "0.20.2"
+version = "0.20.3"
 dependencies = [
  "bytes",
  "chrono",
@@ -713,7 +713,7 @@ dependencies = [
 
 [[package]]
 name = "epics-bridge-rs"
-version = "0.20.2"
+version = "0.20.3"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -734,7 +734,7 @@ dependencies = [
 
 [[package]]
 name = "epics-ca-rs"
-version = "0.20.2"
+version = "0.20.3"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -755,7 +755,7 @@ dependencies = [
 
 [[package]]
 name = "epics-macros-rs"
-version = "0.20.2"
+version = "0.20.3"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -765,7 +765,7 @@ dependencies = [
 
 [[package]]
 name = "epics-pva-rs"
-version = "0.20.2"
+version = "0.20.3"
 dependencies = [
  "bytes",
  "chrono",
