@@ -212,11 +212,17 @@ impl KinetixAcqConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use asyn_rs::port::{PortDriverBase, PortFlags};
+    use asyn_rs::port::{InterfaceMask, PortDriverBase, PortFlags};
 
     #[test]
     fn create_params_registers_names() {
-        let mut base = PortDriverBase::new("test", 1, PortFlags::default());
+        let mut base = PortDriverBase::new(
+            "test",
+            1,
+            PortFlags::default(),
+            InterfaceMask::NONE,
+            InterfaceMask::NONE,
+        );
         let kx = KinetixParams::create(&mut base).unwrap();
         assert!(base.find_param("KINETIX_TEMP").is_some());
         assert!(base.find_param("KINETIX_MIN_EXP_RES").is_some());
@@ -231,7 +237,13 @@ mod tests {
 
     #[test]
     fn pp_target_maps_reason_to_feature_param() {
-        let mut base = PortDriverBase::new("test", 1, PortFlags::default());
+        let mut base = PortDriverBase::new(
+            "test",
+            1,
+            PortFlags::default(),
+            InterfaceMask::NONE,
+            InterfaceMask::NONE,
+        );
         let kx = KinetixParams::create(&mut base).unwrap();
         assert_eq!(kx.pp_target(kx.des_brt_low_enable), Some((0, 0)));
         assert_eq!(kx.pp_target(kx.des_brt_high_min_adu_aff), Some((1, 2)));

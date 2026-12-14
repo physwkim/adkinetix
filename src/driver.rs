@@ -8,18 +8,18 @@
 use std::sync::Arc;
 
 use asyn_rs::error::AsynResult;
-use asyn_rs::port::{PortDriver, PortDriverBase};
+use asyn_rs::port::{InterfaceMask, PortDriver, PortDriverBase};
 use asyn_rs::port_handle::PortHandle;
+use asyn_rs::registry::PortClaim;
 use asyn_rs::runtime::config::RuntimeConfig;
 use asyn_rs::runtime::port::{PortRuntimeHandle, create_port_runtime};
 use asyn_rs::user::AsynUser;
 
 use ad_core_rs::driver::{ADDriver, ADDriverBase};
-use ad_core_rs::ndarray_pool::NDArrayPool;
+use ad_core_rs::ndarray_pool::DriverPool;
 use ad_core_rs::params::ADBaseParams;
-use ad_core_rs::plugin::channel::{
-    ArrayPublisher, NDArrayOutput, NDArraySender, QueuedArrayCounter,
-};
+use ad_core_rs::plugin::channel::{ArrayPublisher, NDArrayOutput, NDArraySender};
+use ad_core_rs::plugin::runtime::ASYN_CANBLOCK;
 use ad_core_rs::runtime as rt;
 
 use crate::backend::CameraBackend;
@@ -43,13 +43,20 @@ pub struct ADKinetix {
 impl ADKinetix {
     fn new(
         port_name: &str,
-        max_size_x: i32,
-        max_size_y: i32,
         max_memory: usize,
         backend: Arc<dyn CameraBackend>,
         acq_tx: rt::CommandSender<AcqCommand>,
     ) -> AsynResult<Self> {
-        let mut ad = ADDriverBase::new(port_name, max_size_x, max_size_y, max_memory)?;
+        // C++ passes asynEnumMask for both masks, but this port has no
+        // `read_enum`, so it declares no interface beyond ADDriver's own.
+        let mut ad = ADDriverBase::new(
+            port_name,
+            1,
+            max_memory,
+            ASYN_CANBLOCK,
+            InterfaceMask::NONE,
+            InterfaceMask::NONE,
+        )?;
         let kx = KinetixParams::create(&mut ad.port_base)?;
 
         let params = ad.params;
@@ -221,7 +228,7 @@ impl ADKinetix {
             self.ad.port_base.set_string_param(
                 self.ad.params.status_message,
                 0,
-                "Configured readout mode invalid!".into(),
+                "Configured readout mode invalid!",
             )?;
             return Ok(());
         }
@@ -278,14 +285,14 @@ impl PortDriver for ADKinetix {
                 self.ad.port_base.set_string_param(
                     self.ad.params.status_message,
                     0,
-                    "Acquiring data".into(),
+                    "Acquiring data",
                 )?;
                 let _ = self.acq_tx.try_send(AcqCommand::Start);
             } else {
                 self.ad.port_base.set_string_param(
                     self.ad.params.status_message,
                     0,
-                    "Acquisition stopped".into(),
+                    "Acquisition stopped",
                 )?;
                 // Unblock the acquisition task's frame wait, then ask it to
                 // wind down (C++ acquireStop → pl_exp_abort + flag).
@@ -321,7 +328,7 @@ impl PortDriver for ADKinetix {
                 self.ad.port_base.set_string_param(
                     self.ad.params.status_message,
                     0,
-                    "Changing fan speed while acquiring is not permitted!".into(),
+                    "Changing fan speed while acquiring is not permitted!",
                 )?;
             } else {
                 self.ad.port_base.set_int32_param(reason, addr, value)?;
@@ -329,7 +336,7 @@ impl PortDriver for ADKinetix {
                     Ok(()) => self.ad.port_base.set_string_param(
                         self.ad.params.status_message,
                         0,
-                        "Updated fan speed".into(),
+                        "Updated fan speed",
                     )?,
                     Err(e) => self.report_backend_error(&e)?,
                 }
@@ -393,9 +400,8 @@ pub struct KinetixRuntime {
     pub runtime_handle: PortRuntimeHandle,
     pub ad_params: ADBaseParams,
     pub kx_params: KinetixParams,
-    pool: Arc<NDArrayPool>,
+    pool: DriverPool,
     array_output: Arc<parking_lot::Mutex<NDArrayOutput>>,
-    queued_counter: Arc<QueuedArrayCounter>,
     #[allow(dead_code)]
     task_handle: Option<std::thread::JoinHandle<()>>,
     #[allow(dead_code)]
@@ -407,7 +413,7 @@ impl KinetixRuntime {
         self.runtime_handle.port_handle()
     }
 
-    pub fn pool(&self) -> &Arc<NDArrayPool> {
+    pub fn pool(&self) -> &DriverPool {
         &self.pool
     }
 
@@ -416,41 +422,31 @@ impl KinetixRuntime {
     }
 
     /// Connect a downstream plugin's sender to this detector's output fan-out.
-    pub fn connect_downstream(&self, mut sender: NDArraySender) {
-        sender.set_queued_counter(self.queued_counter.clone());
+    pub fn connect_downstream(&self, sender: NDArraySender) {
         self.array_output.lock().add(sender);
     }
 }
 
-/// Build an `ADKinetix` driver around an already-opened camera backend, wire it
-/// to the actor runtime, and spawn the acquisition task.
+/// Build an `ADKinetix` driver around an already-opened camera backend under
+/// `claim` (the port name, held before the driver is built), wire it to the
+/// actor runtime, and spawn the acquisition task.
 pub fn create_ad_kinetix(
-    port_name: &str,
-    max_size_x: i32,
-    max_size_y: i32,
+    claim: &PortClaim,
     max_memory: usize,
     backend: Arc<dyn CameraBackend>,
     array_output: NDArrayOutput,
 ) -> AsynResult<KinetixRuntime> {
     let (acq_tx, acq_rx) = rt::command_channel(16);
 
-    let driver = ADKinetix::new(
-        port_name,
-        max_size_x,
-        max_size_y,
-        max_memory,
-        backend.clone(),
-        acq_tx,
-    )?;
+    let driver = ADKinetix::new(claim.name(), max_memory, backend.clone(), acq_tx)?;
 
     let ad_params = driver.ad.params;
     let kx_params = driver.kx;
     let pool = driver.ad.pool.clone();
 
-    let (runtime_handle, _actor_jh) = create_port_runtime(driver, RuntimeConfig::default());
+    let (runtime_handle, _actor_jh) = create_port_runtime(claim, driver, RuntimeConfig::default())?;
 
     let shared_output = Arc::new(parking_lot::Mutex::new(array_output));
-    let queued_counter = Arc::new(QueuedArrayCounter::new());
 
     // Periodic sensor-temperature monitor (C++ monitorThread). Shares the
     // camera backend with the acquisition task; clone before the latter moves it.
@@ -468,7 +464,7 @@ pub fn create_ad_kinetix(
         backend,
         ad: ad_params,
         kx: kx_params,
-        queued_counter: queued_counter.clone(),
+        pool: pool.clone(),
     });
 
     Ok(KinetixRuntime {
@@ -477,7 +473,6 @@ pub fn create_ad_kinetix(
         kx_params,
         pool,
         array_output: shared_output,
-        queued_counter,
         task_handle: Some(task_handle),
         temp_task_handle: Some(temp_task_handle),
     })
@@ -489,11 +484,18 @@ mod tests {
     use crate::backend::sim::SimCamera;
     use ad_core_rs::driver::ImageMode;
     use ad_core_rs::plugin::channel::NDArrayOutput;
+    use asyn_rs::registry::claim_port;
     use std::time::Duration;
 
     fn make(port: &str) -> KinetixRuntime {
         let backend = Arc::new(SimCamera::open(0, 128, 96).unwrap());
-        create_ad_kinetix(port, 128, 96, 10_000_000, backend, NDArrayOutput::new()).unwrap()
+        create_ad_kinetix(
+            &claim_port(port).unwrap(),
+            10_000_000,
+            backend,
+            NDArrayOutput::new(),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -595,9 +597,7 @@ mod tests {
     fn fan_speed_write_applies_when_idle() {
         let sim = Arc::new(SimCamera::open(0, 64, 48).unwrap());
         let rt = create_ad_kinetix(
-            "KX_FAN",
-            64,
-            48,
+            &claim_port("KX_FAN").unwrap(),
             10_000_000,
             sim.clone(),
             NDArrayOutput::new(),
@@ -619,9 +619,7 @@ mod tests {
     fn fan_speed_write_refused_while_acquiring() {
         let sim = Arc::new(SimCamera::open(0, 16, 16).unwrap());
         let rt = create_ad_kinetix(
-            "KX_FANACQ",
-            16,
-            16,
+            &claim_port("KX_FANACQ").unwrap(),
             50_000_000,
             sim.clone(),
             NDArrayOutput::new(),

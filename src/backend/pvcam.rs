@@ -591,13 +591,12 @@ impl Drop for PvcamCamera {
 fn bytes_to_buffer(bytes: &[u8], data_type: NDDataType) -> NDDataBuffer {
     match data_type {
         NDDataType::UInt16 => {
-            let mut v = Vec::with_capacity(bytes.len() / 2);
-            for chunk in bytes.chunks_exact(2) {
-                v.push(u16::from_ne_bytes([chunk[0], chunk[1]]));
-            }
-            NDDataBuffer::U16(v)
+            let mut buf = NDDataBuffer::zeros(NDDataType::UInt16, bytes.len() / 2);
+            let n = buf.total_bytes();
+            buf.as_u8_slice_mut().copy_from_slice(&bytes[..n]);
+            buf
         }
-        _ => NDDataBuffer::U8(bytes.to_vec()),
+        _ => NDDataBuffer::from_slice(bytes),
     }
 }
 

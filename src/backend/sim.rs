@@ -122,7 +122,7 @@ impl SimCamera {
                     let y = i / w;
                     *px = ((x + y + s) & 0xFF) as u8;
                 }
-                NDDataBuffer::U8(v)
+                NDDataBuffer::from_vec(v)
             }
             NDDataType::UInt16 => {
                 let s = seq as usize;
@@ -132,7 +132,7 @@ impl SimCamera {
                     let y = i / w;
                     *px = (((x + y) * 16 + s * 7) & 0xFFFF) as u16;
                 }
-                NDDataBuffer::U16(v)
+                NDDataBuffer::from_vec(v)
             }
             other => {
                 // Other data types are not produced by the real Kinetix modes,
