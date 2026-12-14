@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 use parking_lot::{Condvar, Mutex};
 
 use ad_core_rs::driver::ImageMode;
-use ad_core_rs::ndarray::{NDDataBuffer, NDDataType};
+use ad_core_rs::ndarray::NDDataViewMut;
+use ad_core_rs::ndarray_pool::{DriverArray, DriverPool};
 
 use super::{AcqConfig, BackendError, BackendResult, CameraBackend, FrameGeom, FrameOutcome};
 use crate::types::{
@@ -110,37 +111,35 @@ impl SimCamera {
         self.state.lock().fan_speed
     }
 
-    fn make_frame(&self, geom: FrameGeom, seq: u64) -> NDDataBuffer {
-        let n = geom.num_pixels();
+    fn make_frame(
+        &self,
+        pool: &DriverPool,
+        geom: FrameGeom,
+        seq: u64,
+    ) -> BackendResult<DriverArray> {
+        let mut frame =
+            geom.alloc_frame(pool, geom.num_pixels() * geom.data_type.element_size())?;
         let w = geom.width.max(1);
-        match geom.data_type {
-            NDDataType::UInt8 => {
-                let s = seq as usize;
-                let mut v = vec![0u8; n];
+        let s = seq as usize;
+        match frame.fill().data_mut().view_mut() {
+            NDDataViewMut::U8(v) => {
                 for (i, px) in v.iter_mut().enumerate() {
                     let x = i % w;
                     let y = i / w;
                     *px = ((x + y + s) & 0xFF) as u8;
                 }
-                NDDataBuffer::from_vec(v)
             }
-            NDDataType::UInt16 => {
-                let s = seq as usize;
-                let mut v = vec![0u16; n];
+            NDDataViewMut::U16(v) => {
                 for (i, px) in v.iter_mut().enumerate() {
                     let x = i % w;
                     let y = i / w;
                     *px = (((x + y) * 16 + s * 7) & 0xFFFF) as u16;
                 }
-                NDDataBuffer::from_vec(v)
             }
-            other => {
-                // Other data types are not produced by the real Kinetix modes,
-                // but keep the simulation total: a zeroed buffer of the right
-                // type and length.
-                NDDataBuffer::zeros(other, n)
-            }
+            // `geom.data_type` is an `ImageFormat`'s: Mono8 or Mono16 only.
+            _ => {}
         }
+        Ok(frame)
     }
 }
 
@@ -241,7 +240,7 @@ impl CameraBackend for SimCamera {
         Ok(())
     }
 
-    fn acq_wait_frame(&self, timeout: Duration) -> FrameOutcome {
+    fn acq_wait_frame(&self, timeout: Duration, pool: &DriverPool) -> FrameOutcome {
         let (geom, exposure) = {
             let s = self.state.lock();
             match &s.armed {
@@ -283,7 +282,10 @@ impl CameraBackend for SimCamera {
             let _ = s.armed.as_ref().map(|a| a.image_mode);
             s.frame_seq
         };
-        FrameOutcome::Frame(self.make_frame(geom, seq))
+        match self.make_frame(pool, geom, seq) {
+            Ok(frame) => FrameOutcome::Frame(frame),
+            Err(e) => FrameOutcome::Error(e),
+        }
     }
 
     fn acq_stop(&self) -> BackendResult<()> {
@@ -424,6 +426,7 @@ fn default_pp_features() -> Vec<PpFeature> {
 mod tests {
     use super::*;
     use crate::types::{MinExpRes, Region, TriggerMode};
+    use ad_core_rs::ndarray::NDDataType;
 
     fn cfg(width: u16, height: u16, exposure_ms: u32, mode: ImageMode) -> AcqConfig {
         AcqConfig {
@@ -493,10 +496,12 @@ mod tests {
         cam.acq_setup(&cfg(16, 8, 1, ImageMode::Continuous))
             .unwrap();
         cam.acq_start().unwrap();
-        match cam.acq_wait_frame(Duration::from_millis(500)) {
-            FrameOutcome::Frame(buf) => {
-                assert_eq!(buf.len(), 16 * 8);
-                assert_eq!(buf.data_type(), NDDataType::UInt16);
+        match cam.acq_wait_frame(Duration::from_millis(500), &DriverPool::standalone(0)) {
+            FrameOutcome::Frame(frame) => {
+                assert_eq!(frame.dims[0].size, 16);
+                assert_eq!(frame.dims[1].size, 8);
+                assert_eq!(frame.data().len(), 16 * 8);
+                assert_eq!(frame.data().data_type(), NDDataType::UInt16);
             }
             _ => panic!("expected a frame"),
         }
@@ -517,7 +522,7 @@ mod tests {
             cam2.request_abort();
         });
         let t0 = Instant::now();
-        let outcome = cam.acq_wait_frame(Duration::from_millis(10_000));
+        let outcome = cam.acq_wait_frame(Duration::from_millis(10_000), &DriverPool::standalone(0));
         assert!(matches!(outcome, FrameOutcome::Aborted));
         assert!(t0.elapsed() < Duration::from_millis(2_000));
         h.join().unwrap();

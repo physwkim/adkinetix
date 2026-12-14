@@ -35,7 +35,6 @@ use asyn_rs::request::ParamSetValue;
 use ad_core_rs::attributes::{NDAttrSource, NDAttrValue, NDAttribute};
 use ad_core_rs::color::NDColorMode;
 use ad_core_rs::driver::{ADStatus, ImageMode};
-use ad_core_rs::ndarray::NDDimension;
 use ad_core_rs::ndarray_pool::DriverPool;
 use ad_core_rs::params::ADBaseParams;
 use ad_core_rs::plugin::channel::ArrayPublisher;
@@ -327,50 +326,14 @@ async fn run_one_acquisition(ctx: &mut AcquisitionContext) {
     loop {
         // Blocking wait for the next frame. Stop is delivered by the driver
         // calling backend.request_abort(), which makes this return Aborted.
-        match ctx.backend.acq_wait_frame(wait_timeout) {
-            FrameOutcome::Frame(buf) => {
-                // C++ acquisitionThread: allocate from the driver's pool after
-                // the EOF, and end the acquisition in error if it refuses.
-                let mut frame = match ctx.pool.alloc_sized(
-                    vec![NDDimension::new(geom.width), NDDimension::new(geom.height)],
-                    buf.data_type(),
-                    buf.total_bytes(),
-                ) {
-                    Ok(frame) => frame,
-                    Err(_) => {
-                        let _ = ctx
-                            .port_handle
-                            .set_params_and_notify(
-                                0,
-                                vec![
-                                    ParamSetValue::new(
-                                        ctx.ad.status_message,
-                                        0,
-                                        ParamValue::Octet(
-                                            "Failed to allocate array!".as_bytes().into(),
-                                        ),
-                                    ),
-                                    ParamSetValue::new(
-                                        ctx.ad.status,
-                                        0,
-                                        ParamValue::Int32(ADStatus::Error as i32),
-                                    ),
-                                ],
-                            )
-                            .await;
-                        break;
-                    }
-                };
-
+        match ctx.backend.acq_wait_frame(wait_timeout, &ctx.pool) {
+            FrameOutcome::Frame(mut frame) => {
                 num_counter += 1;
                 array_counter += 1;
 
                 let ts = EpicsTimestamp::now();
                 {
                     let mut fill = frame.fill();
-                    fill.data_mut()
-                        .as_u8_slice_mut()
-                        .copy_from_slice(buf.as_u8_slice());
                     fill.set_unique_id(array_counter);
                     fill.set_timestamp(ts);
                     fill.attributes_mut().add(NDAttribute::new_static(
