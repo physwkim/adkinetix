@@ -1,7 +1,7 @@
 //! Kinetix-specific parameters (on top of the standard AD/NDArray params) and
 //! the per-acquisition configuration snapshot.
 
-use asyn_rs::error::AsynResult;
+use asyn_rs::error::{AsynError, AsynResult};
 use asyn_rs::param::ParamType;
 use asyn_rs::port::PortDriverBase;
 use asyn_rs::port_handle::PortHandle;
@@ -154,6 +154,17 @@ pub struct KinetixAcqConfig {
     pub mode_valid: bool,
 }
 
+/// A setting's value, or `default` (its database `VAL`) while no record has
+/// set it: C's acquisitionThread reads its settings with the status ignored,
+/// so an undefined one does not stop an acquisition. Any other failure, such
+/// as a port that is gone, stays an error.
+fn or_default<T>(read: AsynResult<T>, default: T) -> AsynResult<T> {
+    match read {
+        Err(e) if matches!(e.param_failure(), AsynError::ParamUndefined(_)) => Ok(default),
+        read => read,
+    }
+}
+
 impl KinetixAcqConfig {
     pub async fn read_via_handle(
         handle: &PortHandle,
@@ -162,49 +173,48 @@ impl KinetixAcqConfig {
     ) -> AsynResult<Self> {
         // Region from ADMinX/ADSizeX/ADMinY/ADSizeY/ADBinX/ADBinY
         // (C++ updateCameraRegion). `from_ad_roi` owns the offset/clamp math
-        // (stop = min + size - 1); `?` keeps the size reads required.
-        let min_x = handle.read_int32(ad.min_x, 0).await.unwrap_or(0);
-        let size_x = handle.read_int32(ad.size_x, 0).await?;
-        let min_y = handle.read_int32(ad.min_y, 0).await.unwrap_or(0);
-        let size_y = handle.read_int32(ad.size_y, 0).await?;
-        let bin_x = handle.read_int32(ad.bin_x, 0).await.unwrap_or(1);
-        let bin_y = handle.read_int32(ad.bin_y, 0).await.unwrap_or(1);
+        // (stop = min + size - 1).
+        let min_x = or_default(handle.read_int32(ad.min_x, 0).await, 0)?;
+        let size_x = or_default(handle.read_int32(ad.size_x, 0).await, 1)?;
+        let min_y = or_default(handle.read_int32(ad.min_y, 0).await, 0)?;
+        let size_y = or_default(handle.read_int32(ad.size_y, 0).await, 1)?;
+        let bin_x = or_default(handle.read_int32(ad.bin_x, 0).await, 1)?;
+        let bin_y = or_default(handle.read_int32(ad.bin_y, 0).await, 1)?;
 
         let region = Region::from_ad_roi(min_x, size_x, bin_x, min_y, size_y, bin_y);
 
-        let acquire_time = handle.read_float64(ad.acquire_time, 0).await?;
-        let acquire_period = handle.read_float64(ad.acquire_period, 0).await?;
-
         Ok(Self {
-            image_mode: ImageMode::from_i32(handle.read_int32(ad.image_mode, 0).await?),
-            num_images: handle.read_int32(ad.num_images, 0).await?,
-            trigger: TriggerMode::from_i32(handle.read_int32(ad.trigger_mode, 0).await?),
-            expose_out_mode: handle.read_int32(kx.expose_out_mode, 0).await.unwrap_or(0),
+            image_mode: ImageMode::from_i32(or_default(
+                handle.read_int32(ad.image_mode, 0).await,
+                ImageMode::Continuous as i32,
+            )?),
+            num_images: or_default(handle.read_int32(ad.num_images, 0).await, 1)?,
+            trigger: TriggerMode::from_i32(or_default(
+                handle.read_int32(ad.trigger_mode, 0).await,
+                TriggerMode::Internal as i32,
+            )?),
+            expose_out_mode: or_default(handle.read_int32(kx.expose_out_mode, 0).await, 0)?,
             // Default ms (1) — matches the template's PINI default and the
             // crate's prior fixed-millisecond exposure behaviour.
-            min_exp_res: MinExpRes::from_i32(
-                handle.read_int32(kx.min_exp_res, 0).await.unwrap_or(1),
-            ),
-            acquire_time,
-            acquire_period,
+            min_exp_res: MinExpRes::from_i32(or_default(
+                handle.read_int32(kx.min_exp_res, 0).await,
+                1,
+            )?),
+            acquire_time: or_default(handle.read_float64(ad.acquire_time, 0).await, 1.0)?,
+            acquire_period: or_default(handle.read_float64(ad.acquire_period, 0).await, 0.0)?,
             region,
-            stop_acq_on_timeout: handle
-                .read_int32(kx.stop_acq_on_timeout, 0)
-                .await
-                .unwrap_or(0)
+            stop_acq_on_timeout: or_default(handle.read_int32(kx.stop_acq_on_timeout, 0).await, 0)?
                 != 0,
-            wait_for_frame_to_ms: handle
-                .read_int32(kx.wait_for_frame_timeout, 0)
-                .await
-                .unwrap_or(1000)
-                .max(1) as u32,
-            array_callbacks: handle.read_int32(ad.base.array_callbacks, 0).await? != 0,
-            wait_for_plugins: handle
-                .read_int32(ad.base.wait_for_plugins, 0)
-                .await
-                .unwrap_or(0)
+            wait_for_frame_to_ms: or_default(
+                handle.read_int32(kx.wait_for_frame_timeout, 0).await,
+                1000,
+            )?
+            .max(1) as u32,
+            array_callbacks: or_default(handle.read_int32(ad.base.array_callbacks, 0).await, 1)?
                 != 0,
-            mode_valid: handle.read_int32(kx.mode_valid, 0).await.unwrap_or(0) != 0,
+            wait_for_plugins: or_default(handle.read_int32(ad.base.wait_for_plugins, 0).await, 0)?
+                != 0,
+            mode_valid: or_default(handle.read_int32(kx.mode_valid, 0).await, 0)? != 0,
         })
     }
 }
