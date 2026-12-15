@@ -28,15 +28,16 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use asyn_rs::param::ParamValue;
 use asyn_rs::port_handle::PortHandle;
 use asyn_rs::request::ParamSetValue;
 
 use ad_core_rs::attributes::{NDAttrSource, NDAttrValue, NDAttribute};
 use ad_core_rs::color::NDColorMode;
 use ad_core_rs::driver::{ADStatus, ImageMode};
-use ad_core_rs::ndarray::{NDArray, NDDimension};
+use ad_core_rs::ndarray_pool::DriverPool;
 use ad_core_rs::params::ADBaseParams;
-use ad_core_rs::plugin::channel::{ArrayPublisher, QueuedArrayCounter};
+use ad_core_rs::plugin::channel::ArrayPublisher;
 use ad_core_rs::runtime as rt;
 use ad_core_rs::timestamp::EpicsTimestamp;
 
@@ -60,7 +61,9 @@ pub(crate) struct AcquisitionContext {
     pub backend: Arc<dyn CameraBackend>,
     pub ad: ADBaseParams,
     pub kx: KinetixParams,
-    pub queued_counter: Arc<QueuedArrayCounter>,
+    /// The driver's pool: frames are allocated from it, and its owner counts
+    /// the arrays still queued in plugins.
+    pub pool: DriverPool,
 }
 
 impl AcquisitionContext {
@@ -69,28 +72,19 @@ impl AcquisitionContext {
     /// acquisition loop.
     async fn finalize(&self, wait_for_plugins: bool) {
         if wait_for_plugins {
-            self.queued_counter.wait_until_zero(Duration::from_secs(5));
+            self.pool
+                .owner()
+                .queued()
+                .wait_until_zero(Duration::from_secs(5));
         }
         let _ = self
             .port_handle
             .set_params_and_notify(
                 0,
                 vec![
-                    ParamSetValue::Int32 {
-                        reason: self.ad.status,
-                        addr: 0,
-                        value: ADStatus::Idle as i32,
-                    },
-                    ParamSetValue::Int32 {
-                        reason: self.ad.acquire,
-                        addr: 0,
-                        value: 0,
-                    },
-                    ParamSetValue::Int32 {
-                        reason: self.ad.acquire_busy,
-                        addr: 0,
-                        value: 0,
-                    },
+                    ParamSetValue::new(self.ad.status, 0, ParamValue::Int32(ADStatus::Idle as i32)),
+                    ParamSetValue::new(self.ad.acquire, 0, ParamValue::Int32(0)),
+                    ParamSetValue::new(self.ad.acquire_busy, 0, ParamValue::Int32(0)),
                 ],
             )
             .await;
@@ -102,11 +96,11 @@ impl AcquisitionContext {
         self.port_handle
             .set_params_and_notify(
                 0,
-                vec![ParamSetValue::Int32 {
-                    reason: self.ad.status,
-                    addr: 0,
-                    value: status as i32,
-                }],
+                vec![ParamSetValue::new(
+                    self.ad.status,
+                    0,
+                    ParamValue::Int32(status as i32),
+                )],
             )
             .await
             .is_ok()
@@ -115,7 +109,13 @@ impl AcquisitionContext {
 
 /// Spawn the acquisition task thread.
 pub(crate) fn start_acquisition_task(ctx: AcquisitionContext) -> std::thread::JoinHandle<()> {
-    rt::run_thread_named("KinetixAcqTask", move || acquisition_loop_async(ctx))
+    // C++ acquisitionThread: epicsThreadPriorityHigh, epicsThreadStackBig.
+    rt::run_thread_named(
+        "KinetixAcqTask",
+        rt::ThreadPriority::High,
+        rt::StackSizeClass::Big,
+        move || acquisition_loop_async(ctx),
+    )
 }
 
 /// Poll interval for the sensor-temperature monitor (C++ `monitorThread`:
@@ -134,7 +134,13 @@ pub(crate) struct TemperatureMonitorContext {
 pub(crate) fn start_temperature_monitor(
     ctx: TemperatureMonitorContext,
 ) -> std::thread::JoinHandle<()> {
-    rt::run_thread_named("KinetixTempMonitor", move || temperature_monitor_loop(ctx))
+    // C++ monitorThread: epicsThreadPriorityMedium, epicsThreadStackMedium.
+    rt::run_thread_named(
+        "KinetixTempMonitor",
+        rt::ThreadPriority::Medium,
+        rt::StackSizeClass::Medium,
+        move || temperature_monitor_loop(ctx),
+    )
 }
 
 /// Periodically read the sensor temperature into `KINETIX_TEMP`, but only while
@@ -174,11 +180,11 @@ async fn temperature_monitor_loop(ctx: TemperatureMonitorContext) {
             .port_handle
             .set_params_and_notify(
                 0,
-                vec![ParamSetValue::Float64 {
-                    reason: ctx.temperature_param,
-                    addr: 0,
-                    value: temp,
-                }],
+                vec![ParamSetValue::new(
+                    ctx.temperature_param,
+                    0,
+                    ParamValue::Float64(temp),
+                )],
             )
             .await
             .is_ok();
@@ -215,26 +221,18 @@ async fn run_one_acquisition(ctx: &mut AcquisitionContext) {
             .set_params_and_notify(
                 0,
                 vec![
-                    ParamSetValue::Octet {
-                        reason: ctx.ad.status_message,
-                        addr: 0,
-                        value: "Selected mode invalid! Check readout settings!".into(),
-                    },
-                    ParamSetValue::Int32 {
-                        reason: ctx.ad.status,
-                        addr: 0,
-                        value: ADStatus::Error as i32,
-                    },
-                    ParamSetValue::Int32 {
-                        reason: ctx.ad.acquire,
-                        addr: 0,
-                        value: 0,
-                    },
-                    ParamSetValue::Int32 {
-                        reason: ctx.ad.acquire_busy,
-                        addr: 0,
-                        value: 0,
-                    },
+                    ParamSetValue::new(
+                        ctx.ad.status_message,
+                        0,
+                        ParamValue::Octet(
+                            "Selected mode invalid! Check readout settings!"
+                                .as_bytes()
+                                .into(),
+                        ),
+                    ),
+                    ParamSetValue::new(ctx.ad.status, 0, ParamValue::Int32(ADStatus::Error as i32)),
+                    ParamSetValue::new(ctx.ad.acquire, 0, ParamValue::Int32(0)),
+                    ParamSetValue::new(ctx.ad.acquire_busy, 0, ParamValue::Int32(0)),
                 ],
             )
             .await;
@@ -262,16 +260,16 @@ async fn run_one_acquisition(ctx: &mut AcquisitionContext) {
                 .set_params_and_notify(
                     0,
                     vec![
-                        ParamSetValue::Octet {
-                            reason: ctx.ad.status_message,
-                            addr: 0,
-                            value: e.message,
-                        },
-                        ParamSetValue::Int32 {
-                            reason: ctx.ad.status,
-                            addr: 0,
-                            value: ADStatus::Error as i32,
-                        },
+                        ParamSetValue::new(
+                            ctx.ad.status_message,
+                            0,
+                            ParamValue::Octet(e.message.into_bytes().into()),
+                        ),
+                        ParamSetValue::new(
+                            ctx.ad.status,
+                            0,
+                            ParamValue::Int32(ADStatus::Error as i32),
+                        ),
                     ],
                 )
                 .await;
@@ -285,11 +283,11 @@ async fn run_one_acquisition(ctx: &mut AcquisitionContext) {
             .port_handle
             .set_params_and_notify(
                 0,
-                vec![ParamSetValue::Octet {
-                    reason: ctx.ad.status_message,
-                    addr: 0,
-                    value: e.message,
-                }],
+                vec![ParamSetValue::new(
+                    ctx.ad.status_message,
+                    0,
+                    ParamValue::Octet(e.message.into_bytes().into()),
+                )],
             )
             .await;
         ctx.finalize(config.wait_for_plugins).await;
@@ -307,16 +305,8 @@ async fn run_one_acquisition(ctx: &mut AcquisitionContext) {
         .set_params_and_notify(
             0,
             vec![
-                ParamSetValue::Int32 {
-                    reason: ctx.ad.num_images_counter,
-                    addr: 0,
-                    value: 0,
-                },
-                ParamSetValue::Int32 {
-                    reason: ctx.ad.status,
-                    addr: 0,
-                    value: start_status as i32,
-                },
+                ParamSetValue::new(ctx.ad.num_images_counter, 0, ParamValue::Int32(0)),
+                ParamSetValue::new(ctx.ad.status, 0, ParamValue::Int32(start_status as i32)),
             ],
         )
         .await;
@@ -336,82 +326,81 @@ async fn run_one_acquisition(ctx: &mut AcquisitionContext) {
     loop {
         // Blocking wait for the next frame. Stop is delivered by the driver
         // calling backend.request_abort(), which makes this return Aborted.
-        match ctx.backend.acq_wait_frame(wait_timeout) {
-            FrameOutcome::Frame(buf) => {
+        match ctx.backend.acq_wait_frame(wait_timeout, &ctx.pool) {
+            FrameOutcome::Frame(mut frame) => {
                 num_counter += 1;
                 array_counter += 1;
 
-                let mut frame = NDArray::with_data(
-                    vec![NDDimension::new(geom.width), NDDimension::new(geom.height)],
-                    buf,
-                );
-                frame.unique_id = array_counter;
-                frame.timestamp = EpicsTimestamp::now();
-                frame.attributes.add(NDAttribute::new_static(
-                    "ColorMode",
-                    "Color Mode",
-                    NDAttrSource::Driver,
-                    NDAttrValue::Int32(NDColorMode::Mono as i32),
-                ));
+                let ts = EpicsTimestamp::now();
+                {
+                    let mut fill = frame.fill();
+                    fill.set_unique_id(array_counter);
+                    fill.set_timestamp(ts);
+                    fill.attributes_mut().add(NDAttribute::new_static(
+                        "ColorMode",
+                        "Color Mode",
+                        NDAttrSource::Driver,
+                        NDAttrValue::Int32(NDColorMode::Mono as i32),
+                    ));
+                }
 
-                let total_bytes = frame.data.total_bytes() as i32;
-                let ts = frame.timestamp;
+                let total_bytes = frame.data().total_bytes() as i32;
 
                 let ok = ctx
                     .port_handle
                     .set_params_and_notify(
                         0,
                         vec![
-                            ParamSetValue::Int32 {
-                                reason: ctx.ad.base.array_counter,
-                                addr: 0,
-                                value: array_counter,
-                            },
-                            ParamSetValue::Int32 {
-                                reason: ctx.ad.num_images_counter,
-                                addr: 0,
-                                value: num_counter,
-                            },
-                            ParamSetValue::Int32 {
-                                reason: ctx.ad.base.unique_id,
-                                addr: 0,
-                                value: array_counter,
-                            },
-                            ParamSetValue::Int32 {
-                                reason: ctx.ad.base.array_size_x,
-                                addr: 0,
-                                value: geom.width as i32,
-                            },
-                            ParamSetValue::Int32 {
-                                reason: ctx.ad.base.array_size_y,
-                                addr: 0,
-                                value: geom.height as i32,
-                            },
-                            ParamSetValue::Int32 {
-                                reason: ctx.ad.base.array_size,
-                                addr: 0,
-                                value: total_bytes,
-                            },
-                            ParamSetValue::Int32 {
-                                reason: ctx.ad.status,
-                                addr: 0,
-                                value: ADStatus::Acquire as i32,
-                            },
-                            ParamSetValue::Float64 {
-                                reason: ctx.ad.base.timestamp_rbv,
-                                addr: 0,
-                                value: ts.as_f64(),
-                            },
-                            ParamSetValue::Int32 {
-                                reason: ctx.ad.base.epics_ts_sec,
-                                addr: 0,
-                                value: ts.sec as i32,
-                            },
-                            ParamSetValue::Int32 {
-                                reason: ctx.ad.base.epics_ts_nsec,
-                                addr: 0,
-                                value: ts.nsec as i32,
-                            },
+                            ParamSetValue::new(
+                                ctx.ad.base.array_counter,
+                                0,
+                                ParamValue::Int32(array_counter),
+                            ),
+                            ParamSetValue::new(
+                                ctx.ad.num_images_counter,
+                                0,
+                                ParamValue::Int32(num_counter),
+                            ),
+                            ParamSetValue::new(
+                                ctx.ad.base.unique_id,
+                                0,
+                                ParamValue::Int32(array_counter),
+                            ),
+                            ParamSetValue::new(
+                                ctx.ad.base.array_size_x,
+                                0,
+                                ParamValue::Int32(geom.width as i32),
+                            ),
+                            ParamSetValue::new(
+                                ctx.ad.base.array_size_y,
+                                0,
+                                ParamValue::Int32(geom.height as i32),
+                            ),
+                            ParamSetValue::new(
+                                ctx.ad.base.array_size,
+                                0,
+                                ParamValue::Int32(total_bytes),
+                            ),
+                            ParamSetValue::new(
+                                ctx.ad.status,
+                                0,
+                                ParamValue::Int32(ADStatus::Acquire as i32),
+                            ),
+                            ParamSetValue::new(
+                                ctx.ad.base.timestamp_rbv,
+                                0,
+                                ParamValue::Float64(ts.as_f64()),
+                            ),
+                            ParamSetValue::new(
+                                ctx.ad.base.epics_ts_sec,
+                                0,
+                                ParamValue::Int32(ts.sec as i32),
+                            ),
+                            ParamSetValue::new(
+                                ctx.ad.base.epics_ts_nsec,
+                                0,
+                                ParamValue::Int32(ts.nsec as i32),
+                            ),
                         ],
                     )
                     .await
@@ -422,7 +411,7 @@ async fn run_one_acquisition(ctx: &mut AcquisitionContext) {
                 }
 
                 if config.array_callbacks {
-                    ctx.publisher.publish(Arc::new(frame)).await;
+                    ctx.publisher.publish(frame).await;
                 }
 
                 // Stop after the final frame for finite modes; Continuous and
@@ -461,16 +450,16 @@ async fn run_one_acquisition(ctx: &mut AcquisitionContext) {
                     .set_params_and_notify(
                         0,
                         vec![
-                            ParamSetValue::Octet {
-                                reason: ctx.ad.status_message,
-                                addr: 0,
-                                value: e.message,
-                            },
-                            ParamSetValue::Int32 {
-                                reason: ctx.ad.status,
-                                addr: 0,
-                                value: ADStatus::Error as i32,
-                            },
+                            ParamSetValue::new(
+                                ctx.ad.status_message,
+                                0,
+                                ParamValue::Octet(e.message.into_bytes().into()),
+                            ),
+                            ParamSetValue::new(
+                                ctx.ad.status,
+                                0,
+                                ParamValue::Int32(ADStatus::Error as i32),
+                            ),
                         ],
                     )
                     .await;
@@ -494,18 +483,30 @@ mod tests {
     use crate::backend::sim::SimCamera;
     use crate::driver::create_ad_kinetix;
     use ad_core_rs::plugin::channel::NDArrayOutput;
+    use asyn_rs::registry::claim_port;
 
     fn make(port: &str, x: i32, y: i32) -> crate::driver::KinetixRuntime {
         let backend = Arc::new(SimCamera::open(0, x as u16, y as u16).unwrap());
-        create_ad_kinetix(port, x, y, 50_000_000, backend, NDArrayOutput::new()).unwrap()
+        create_ad_kinetix(
+            &claim_port(port).unwrap(),
+            50_000_000,
+            backend,
+            NDArrayOutput::new(),
+        )
+        .unwrap()
     }
 
     /// Build a runtime but keep the concrete `SimCamera` so a test can drive its
     /// simulated temperature.
     fn make_with_sim(port: &str) -> (crate::driver::KinetixRuntime, Arc<SimCamera>) {
         let sim = Arc::new(SimCamera::open(0, 16, 16).unwrap());
-        let rt =
-            create_ad_kinetix(port, 16, 16, 50_000_000, sim.clone(), NDArrayOutput::new()).unwrap();
+        let rt = create_ad_kinetix(
+            &claim_port(port).unwrap(),
+            50_000_000,
+            sim.clone(),
+            NDArrayOutput::new(),
+        )
+        .unwrap();
         (rt, sim)
     }
 

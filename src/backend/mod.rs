@@ -14,7 +14,8 @@ use std::fmt;
 use std::time::Duration;
 
 use ad_core_rs::driver::ImageMode;
-use ad_core_rs::ndarray::{NDDataBuffer, NDDataType};
+use ad_core_rs::ndarray::{NDDataType, NDDimension};
+use ad_core_rs::ndarray_pool::{DriverArray, DriverPool};
 
 use crate::types::{
     CameraInfo, MinExpRes, ModeInfo, ModeSelection, PpFeature, Region, SpdtabPort, TriggerMode,
@@ -98,12 +99,28 @@ impl FrameGeom {
     pub fn num_pixels(&self) -> usize {
         self.width * self.height
     }
+
+    /// The `width × height` array a backend writes an arrived frame into:
+    /// `data_size` bytes of `data_type` from the driver's pool (C++
+    /// `pNDArrayPool->alloc` after the EOF), whose refusal is a backend error.
+    pub(crate) fn alloc_frame(
+        &self,
+        pool: &DriverPool,
+        data_size: usize,
+    ) -> BackendResult<DriverArray> {
+        pool.alloc_sized(
+            vec![NDDimension::new(self.width), NDDimension::new(self.height)],
+            self.data_type,
+            data_size,
+        )
+        .map_err(|_| BackendError::new("Failed to allocate array!"))
+    }
 }
 
 /// Result of waiting for the next frame.
 pub enum FrameOutcome {
-    /// A frame arrived. The buffer holds exactly `width * height` typed pixels.
-    Frame(NDDataBuffer),
+    /// A frame arrived, written straight into an array from the driver's pool.
+    Frame(DriverArray),
     /// No frame arrived within the timeout (C++ `waitForEofEvent` false /
     /// timeout branch).
     Timeout,
@@ -155,8 +172,9 @@ pub trait CameraBackend: Send + Sync {
     /// Block until the next frame, an abort, or `timeout`. Mirrors
     /// `waitForEofEvent` + the per-mode re-arm logic of the C++ loop: in
     /// sequence modes the backend re-arms internally between frames, so the
-    /// caller just keeps calling this.
-    fn acq_wait_frame(&self, timeout: Duration) -> FrameOutcome;
+    /// caller just keeps calling this. An arrived frame is copied once, into
+    /// an array from `pool` ([`FrameGeom::alloc_frame`]).
+    fn acq_wait_frame(&self, timeout: Duration, pool: &DriverPool) -> FrameOutcome;
 
     /// Tear down the current acquisition (abort/finish + free buffers).
     fn acq_stop(&self) -> BackendResult<()>;

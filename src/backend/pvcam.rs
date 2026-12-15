@@ -29,7 +29,8 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
-use ad_core_rs::ndarray::{NDDataBuffer, NDDataType};
+use ad_core_rs::ndarray::NDDataType;
+use ad_core_rs::ndarray_pool::{DriverArray, DriverPool};
 
 use super::{AcqConfig, BackendError, BackendResult, CameraBackend, FrameGeom, FrameOutcome};
 use crate::types::{
@@ -587,18 +588,17 @@ impl Drop for PvcamCamera {
     }
 }
 
-/// Convert raw frame bytes to an NDArray data buffer for the given type.
-fn bytes_to_buffer(bytes: &[u8], data_type: NDDataType) -> NDDataBuffer {
-    match data_type {
-        NDDataType::UInt16 => {
-            let mut v = Vec::with_capacity(bytes.len() / 2);
-            for chunk in bytes.chunks_exact(2) {
-                v.push(u16::from_ne_bytes([chunk[0], chunk[1]]));
-            }
-            NDDataBuffer::U16(v)
-        }
-        _ => NDDataBuffer::U8(bytes.to_vec()),
-    }
+/// Copy one SDK frame into an array from the driver's pool: C++'s `memcpy`
+/// from `eofFrame` into `pArray`, the only copy a frame takes.
+fn copy_frame(pool: &DriverPool, geom: &FrameGeom, bytes: &[u8]) -> BackendResult<DriverArray> {
+    let n = bytes.len() - bytes.len() % geom.data_type.element_size();
+    let mut frame = geom.alloc_frame(pool, n)?;
+    frame
+        .fill()
+        .data_mut()
+        .as_u8_slice_mut()
+        .copy_from_slice(&bytes[..n]);
+    Ok(frame)
 }
 
 impl CameraBackend for PvcamCamera {
@@ -799,7 +799,7 @@ impl CameraBackend for PvcamCamera {
         Ok(())
     }
 
-    fn acq_wait_frame(&self, timeout: Duration) -> FrameOutcome {
+    fn acq_wait_frame(&self, timeout: Duration, pool: &DriverPool) -> FrameOutcome {
         let deadline = Instant::now() + timeout;
         loop {
             if self.abort.load(Ordering::SeqCst) {
@@ -838,8 +838,10 @@ impl CameraBackend for PvcamCamera {
                     }
                     let n = armed.frame_bytes;
                     let slice = unsafe { std::slice::from_raw_parts(frame_ptr as *const u8, n) };
-                    let buf = bytes_to_buffer(slice, armed.geom.data_type);
-                    return FrameOutcome::Frame(buf);
+                    return match copy_frame(pool, &armed.geom, slice) {
+                        Ok(frame) => FrameOutcome::Frame(frame),
+                        Err(e) => FrameOutcome::Error(e),
+                    };
                 }
             } else {
                 let ok = unsafe { pl_exp_check_status(self.hcam, &mut status, &mut bytes) };
@@ -851,7 +853,10 @@ impl CameraBackend for PvcamCamera {
                 }
                 if status == READOUT_COMPLETE {
                     let n = armed.frame_bytes;
-                    let buf = bytes_to_buffer(&armed.buffer[..n], armed.geom.data_type);
+                    let frame = match copy_frame(pool, &armed.geom, &armed.buffer[..n]) {
+                        Ok(frame) => frame,
+                        Err(e) => return FrameOutcome::Error(e),
+                    };
                     let continuous = matches!(armed.image_mode, ImageMode::Continuous);
                     let ptr = armed.buffer.as_mut_ptr() as *mut c_void;
                     drop(state);
@@ -865,7 +870,7 @@ impl CameraBackend for PvcamCamera {
                             }
                         }
                     }
-                    return FrameOutcome::Frame(buf);
+                    return FrameOutcome::Frame(frame);
                 }
             }
             drop(state);

@@ -35,10 +35,13 @@ fn arg_int(args: &[ArgValue], i: usize) -> Option<i64> {
     }
 }
 
-fn arg_str(args: &[ArgValue], i: usize) -> Option<String> {
+fn arg_str(args: &[ArgValue], i: usize) -> Result<Option<String>, String> {
     match args.get(i) {
-        Some(ArgValue::String(s)) if !s.is_empty() => Some(s.clone()),
-        _ => None,
+        Some(ArgValue::String(s)) => {
+            let s = s.to_str()?;
+            Ok((!s.is_empty()).then(|| s.to_owned()))
+        }
+        _ => Ok(None),
     }
 }
 
@@ -68,53 +71,43 @@ fn open_backend(
 /// Register the `ADKinetixConfig` startup command on an [`AdIoc`].
 pub fn register(ioc: &mut AdIoc) {
     let mgr = ioc.mgr().clone();
-    let trace = ioc.trace().clone();
 
     let arg_defs = vec![
         ArgDesc {
             name: "deviceIndex",
             arg_type: ArgType::Int,
-            optional: false,
         },
         ArgDesc {
             name: "portName",
             arg_type: ArgType::String,
-            optional: false,
         },
         ArgDesc {
             name: "maxSizeX",
             arg_type: ArgType::Int,
-            optional: true,
         },
         ArgDesc {
             name: "maxSizeY",
             arg_type: ArgType::Int,
-            optional: true,
         },
         ArgDesc {
             name: "dataType",
             arg_type: ArgType::Int,
-            optional: true,
         },
         ArgDesc {
             name: "maxBuffers",
             arg_type: ArgType::Int,
-            optional: true,
         },
         ArgDesc {
             name: "maxMemory",
             arg_type: ArgType::Int,
-            optional: true,
         },
         ArgDesc {
             name: "priority",
             arg_type: ArgType::Int,
-            optional: true,
         },
         ArgDesc {
             name: "stackSize",
             arg_type: ArgType::Int,
-            optional: true,
         },
     ];
 
@@ -123,10 +116,10 @@ pub fn register(ioc: &mut AdIoc) {
         arg_defs,
         "ADKinetixConfig deviceIndex portName [maxSizeX] [maxSizeY] [dataType] \
          [maxBuffers] [maxMemory] [priority] [stackSize]",
-        move |args: &[ArgValue], _ctx: &CommandContext| {
+        move |args: &[ArgValue], ctx: &CommandContext| {
             let device_index = arg_int(args, 0).unwrap_or(0) as i32;
-            let port_name =
-                arg_str(args, 1).ok_or_else(|| "ADKinetixConfig: portName required".to_string())?;
+            let port_name = arg_str(args, 1)?
+                .ok_or_else(|| "ADKinetixConfig: portName required".to_string())?;
 
             // Kinetix sensor is 3200×3200; used as defaults / pool sizing.
             let max_size_x = arg_int(args, 2).filter(|&v| v > 0).unwrap_or(3200) as i32;
@@ -144,24 +137,24 @@ pub fn register(ioc: &mut AdIoc) {
                 return Ok(CommandOutcome::Continue);
             }
 
+            // C++ ADDriver registers the port before the camera is opened.
+            let claim = match asyn_rs::manager::claim_port_driver(&port_name) {
+                Ok(claim) => claim,
+                Err(e) => return Ok(ctx.cxx_error(e)),
+            };
+
             let backend = open_backend(device_index, max_size_x as u16, max_size_y as u16)?;
 
-            let runtime = create_ad_kinetix(
-                &port_name,
-                max_size_x,
-                max_size_y,
-                max_memory,
-                backend,
-                NDArrayOutput::new(),
-            )
-            .map_err(|e| format!("ADKinetixConfig: driver init failed: {e}"))?;
+            let runtime = create_ad_kinetix(&claim, max_memory, backend, NDArrayOutput::new())
+                .map_err(|e| format!("ADKinetixConfig: driver init failed: {e}"))?;
 
             // Make the asyn port reachable by @asyn() device support.
-            asyn_rs::asyn_record::register_port(
-                &port_name,
-                runtime.port_handle().clone(),
-                trace.clone(),
-            );
+            claim
+                .publish(
+                    runtime.port_handle().clone(),
+                    ctx.db().scan_control().interrupt_gate(),
+                )
+                .map_err(|e| e.to_string())?;
 
             // Expose the driver's pool + array output to the plugin manager so
             // NDPlugin configure commands can attach downstream.
