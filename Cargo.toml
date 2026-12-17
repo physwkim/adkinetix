@@ -30,10 +30,10 @@ ioc = [
 ]
 
 [dependencies]
-ad-core-rs = "0.38.1"
-asyn-rs = "0.38.1"
-ad-plugins-rs = { version = "0.38.1", optional = true }
-epics-base-rs = { version = "0.38.1", optional = true }
+ad-core-rs = "0.38.2"
+asyn-rs = "0.38.2"
+ad-plugins-rs = { version = "0.38.2", optional = true }
+epics-base-rs = { version = "0.38.2", optional = true }
 parking_lot = "0.12"
 
 [[bin]]
