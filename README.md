@@ -4,7 +4,7 @@ areaDetector driver for Teledyne Photometrics **Kinetix** sCMOS cameras — an
 [epics-rs](https://github.com/epics-rs/epics-rs) port of the C++
 [ADKinetix](https://github.com/areaDetector/ADKinetix) driver.
 
-It builds against the epics-rs **0.38.1** crates from crates.io (`ad-core-rs`,
+It builds against the epics-rs **0.38.2** crates from crates.io (`ad-core-rs`,
 `asyn-rs`, and with the `ioc` feature `ad-plugins-rs` and `epics-base-rs`).
 `rust-toolchain.toml` pins Rust **1.97.0**, the oldest toolchain those crates
 build on.
